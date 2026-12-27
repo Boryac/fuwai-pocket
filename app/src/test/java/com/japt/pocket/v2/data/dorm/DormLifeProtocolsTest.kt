@@ -501,6 +501,19 @@ class DormLifeProtocolsTest {
         assertTrue(rawSn.isValidDevice)
         assertEquals("QE2026001122", rawSn.sn)
 
+        val nestedEncoded = QiekjSigner.parseScanInput(
+            "alipays://platformapi/startapp?appId=2021001100&query=NQT%3DN998877%26SN%3DS112233",
+        )
+        assertTrue(nestedEncoded.isValidDevice)
+        assertTrue(nestedEncoded.hasExplicitParams)
+        assertEquals("N998877", nestedEncoded.nqt)
+        assertEquals("S112233", nestedEncoded.sn)
+
+        val shortTail = QiekjSigner.parseScanInput("https://em.qiekj.com/scan/ABC123456/")
+        assertTrue(shortTail.isValidDevice)
+        assertTrue(shortTail.fromUrlTail)
+        assertEquals("ABC123456", shortTail.sn)
+
         assertFalse(QiekjSigner.parseScanInput("hi").isValidDevice)
     }
 

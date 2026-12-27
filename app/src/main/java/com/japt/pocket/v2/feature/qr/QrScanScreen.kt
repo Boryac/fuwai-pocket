@@ -10,13 +10,18 @@ import android.content.pm.PackageManager
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.Settings
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.core.LinearEasing
@@ -52,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -81,9 +87,11 @@ import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import com.japt.pocket.v2.core.qr.QrDecoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 const val QR_SCAN_RESULT_KEY = "qr_scan_result_raw"
@@ -116,11 +124,20 @@ fun QrScanScreen(
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    var zoomRatio by remember { mutableFloatStateOf(1f) }
     var cameraPermissionDenied by remember { mutableStateOf(false) }
     var statusTip by remember { mutableStateOf(hint) }
     var showManualDialog by remember { mutableStateOf(false) }
     var manualCode by remember { mutableStateOf("") }
     val delivered = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(hasCameraPermission) {
+        if (!hasCameraPermission) return@LaunchedEffect
+        delay(4_500L)
+        if (!delivered.get() && statusTip == hint) {
+            statusTip = "轻点画面对焦，或双指 / 点 2x 放大贴纸二维码"
+        }
+    }
 
     fun deliver(raw: String) {
         val clean = raw.trim()
@@ -216,6 +233,38 @@ fun QrScanScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
                         scaleType = PreviewView.ScaleType.FILL_CENTER
+                        val scaleDetector = ScaleGestureDetector(
+                            ctx,
+                            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                                    val cam = camera ?: return false
+                                    val zoomState = cam.cameraInfo.zoomState.value ?: return false
+                                    val maxZ = zoomState.maxZoomRatio.coerceAtMost(5f)
+                                    val nextZ = (zoomState.zoomRatio * detector.scaleFactor)
+                                        .coerceIn(zoomState.minZoomRatio, maxZ)
+                                    zoomRatio = nextZ
+                                    cam.cameraControl.setZoomRatio(nextZ)
+                                    return true
+                                }
+                            },
+                        )
+                        setOnTouchListener { view, event ->
+                            scaleDetector.onTouchEvent(event)
+                            if (event.action == MotionEvent.ACTION_UP && !scaleDetector.isInProgress) {
+                                val cam = camera
+                                if (cam != null) {
+                                    val point = meteringPointFactory.createPoint(event.x, event.y)
+                                    val action = FocusMeteringAction.Builder(
+                                        point,
+                                        FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                                    ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                                    cam.cameraControl.startFocusAndMetering(action)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                view.performClick()
+                            }
+                            true
+                        }
                         val providerFuture = ProcessCameraProvider.getInstance(ctx)
                         providerFuture.addListener(
                             {
@@ -227,7 +276,17 @@ fun QrScanScreen(
                                     val preview = Preview.Builder().build().also {
                                         it.surfaceProvider = surfaceProvider
                                     }
+                                    // 默认 ImageAnalysis 仅 640x480，饮水机/洗衣机高密度贴纸二维码易糊；提升至 1280x720。
+                                    val analysisResolution = ResolutionSelector.Builder()
+                                        .setResolutionStrategy(
+                                            ResolutionStrategy(
+                                                android.util.Size(1280, 720),
+                                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                                            ),
+                                        )
+                                        .build()
                                     val analysis = ImageAnalysis.Builder()
+                                        .setResolutionSelector(analysisResolution)
                                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                         .build()
                                     analysis.setAnalyzer(executor) { imageProxy ->
@@ -254,12 +313,22 @@ fun QrScanScreen(
                                         }
                                     }
                                     provider.unbindAll()
-                                    camera = provider.bindToLifecycle(
+                                    val bound = provider.bindToLifecycle(
                                         lifecycleOwner,
                                         CameraSelector.DEFAULT_BACK_CAMERA,
                                         preview,
                                         analysis,
                                     )
+                                    camera = bound
+                                    post {
+                                        if (disposed.get() || width <= 0 || height <= 0) return@post
+                                        val centerPoint = meteringPointFactory.createPoint(width / 2f, height / 2f)
+                                        val af = FocusMeteringAction.Builder(
+                                            centerPoint,
+                                            FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
+                                        ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
+                                        bound.cameraControl.startFocusAndMetering(af)
+                                    }
                                 }
                             },
                             ContextCompat.getMainExecutor(ctx),
@@ -361,6 +430,33 @@ fun QrScanScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
+            if (hasCameraPermission && camera != null) {
+                val zoomLabel = if (zoomRatio >= 1.5f) "1x 恢复" else "2x 放大"
+                Surface(
+                    onClick = {
+                        val cam = camera ?: return@Surface
+                        val zoomState = cam.cameraInfo.zoomState.value ?: return@Surface
+                        val target = if (zoomRatio >= 1.5f) {
+                            zoomState.minZoomRatio.coerceAtLeast(1f)
+                        } else {
+                            2f.coerceIn(zoomState.minZoomRatio, zoomState.maxZoomRatio.coerceAtMost(5f))
+                        }
+                        zoomRatio = target
+                        cam.cameraControl.setZoomRatio(target)
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    },
+                    shape = RoundedCornerShape(AppRadii.Pill),
+                    color = if (zoomRatio >= 1.5f) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.55f),
+                    contentColor = Color.White,
+                ) {
+                    Text(
+                        text = zoomLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(AppRadii.Pill),
                 color = Color.Black.copy(alpha = 0.55f),

@@ -360,12 +360,16 @@ class QiekjRepository @Inject constructor(
         }
     }
 
-    /** 扫码或手输 SN 识别胖乖设备并加入本地常用列表。 */
+    /** 扫码或手输 SN 识别胖乖设备并加入本地常用列表（支持短链跳转解析与路径尾段 NQT 回退）。 */
     suspend fun scanAndAddDevice(rawInput: String): QiekjDevice = withContext(Dispatchers.IO) {
-        val parsed = QiekjSigner.parseScanInput(rawInput)
+        val trimmed = rawInput.trim()
+        var parsed = QiekjSigner.parseScanInput(trimmed)
         if (parsed.loginToken != null) {
             saveToken(parsed.loginToken)
             throw AppError.Business("已导入登录 Token，正在同步账号信息")
+        }
+        if (!parsed.hasExplicitParams && trimmed.startsWith("http", ignoreCase = true)) {
+            resolveRedirectScanPayload(trimmed)?.let { parsed = it }
         }
         if (!parsed.isValidDevice) {
             throw AppError.Business("无法识别胖乖设备二维码或 SN，请核对后重试")
@@ -373,7 +377,7 @@ class QiekjRepository @Inject constructor(
         val req = beginRequest()
         val tk = req.token
         ensureAccountScope(req)
-        val res = postForm(
+        var res = postForm(
             path = "/goods/scan/v2",
             fields = mapOf(
                 "NQT" to parsed.nqt,
@@ -383,6 +387,26 @@ class QiekjRepository @Inject constructor(
             ),
             token = tk,
         )
+        // 无显式参数名、仅从短链路径尾段提取的标识可能是 NQT 而非 SN；只读查询失败时回退试一次 NQT。
+        if (!isEnvelopeOk(res) && parsed.fromUrlTail && parsed.nqt.isBlank() && parsed.sn.isNotBlank() &&
+            !isReLoginRejection(res, res.str("msg") ?: res.str("message").orEmpty())
+        ) {
+            val fallbackRes = runCatching {
+                postForm(
+                    path = "/goods/scan/v2",
+                    fields = mapOf(
+                        "NQT" to parsed.sn,
+                        "SN" to "",
+                        "IMEI" to "",
+                        "token" to tk,
+                    ),
+                    token = tk,
+                )
+            }.getOrNull()
+            if (fallbackRes != null && isEnvelopeOk(fallbackRes)) {
+                res = fallbackRes
+            }
+        }
         ensureOk(res, "识别设备失败")
         val dataObj = res["data"] as? JsonObject ?: throw AppError.Business("未查到对应胖乖设备")
         val dev = parseSingleDevice(dataObj)?.copy(favorite = true)
@@ -396,6 +420,31 @@ class QiekjRepository @Inject constructor(
         )
         cacheStore.put(CACHE_KEY, null, next, QiekjCachedSnapshot.serializer())
         dev
+    }
+
+    /** 针对不含显式 NQT/SN 参数的胖乖短链二维码，只读探测最多 2 跳 302 Location 提取设备参数。 */
+    private fun resolveRedirectScanPayload(startUrl: String): QiekjSigner.ParsedScan? {
+        val noRedirectClient = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        var current = startUrl
+        repeat(2) {
+            val loc = runCatching {
+                val req = Request.Builder()
+                    .url(current)
+                    .header("User-Agent", QiekjSigner.USER_AGENT)
+                    .get()
+                    .build()
+                noRedirectClient.newCall(req).execute().use { resp ->
+                    resp.header("Location")?.trim()
+                }
+            }.getOrNull() ?: return null
+            val parsed = QiekjSigner.parseScanInput(loc)
+            if (parsed.hasExplicitParams) return parsed
+            if (!loc.startsWith("http://", ignoreCase = true) && !loc.startsWith("https://", ignoreCase = true)) {
+                return null
+            }
+            current = loc
+        }
+        return null
     }
 
     suspend fun removeDevice(goodsId: String) {

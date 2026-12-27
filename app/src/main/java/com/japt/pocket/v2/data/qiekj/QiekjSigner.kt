@@ -53,11 +53,16 @@ object QiekjSigner {
         val sn: String = "",
         val imei: String = "",
         val loginToken: String? = null,
+        val hasExplicitParams: Boolean = false,
+        val fromUrlTail: Boolean = false,
     ) {
         val isValidDevice: Boolean get() = nqt.isNotBlank() || sn.isNotBlank() || imei.isNotBlank()
     }
 
-    /** 解析胖乖设备二维码（支持 URL 参数 NQT/SN/IMEI、纯 SN 码、以及跨机迁移码 `qiekj-login:1|<token>`）。 */
+    /**
+     * 解析胖乖设备二维码（支持 URL 参数 NQT/SN/IMEI、嵌套 URL 编码小程序码、
+     * 企鹅/胖乖路径尾段、纯 SN 码，以及跨机迁移码 `qiekj-login:1|<token>`）。
+     */
     fun parseScanInput(raw: String): ParsedScan {
         val s = raw.trim()
         if (s.isEmpty()) return ParsedScan()
@@ -65,19 +70,36 @@ object QiekjSigner {
             val tk = s.substringAfter('|').trim()
             return ParsedScan(loginToken = tk.takeIf { it.isNotBlank() })
         }
-        fun extractParam(name: String): String {
-            val m = Regex("""(?:[?&#]|^)$name=([^&#\s]+)""", RegexOption.IGNORE_CASE).find(s) ?: return ""
+        fun extractParam(source: String, name: String): String {
+            val m = Regex("""(?:[?&#=]|^)$name=([^&#\s]+)""", RegexOption.IGNORE_CASE).find(source) ?: return ""
             return runCatching { URLDecoder.decode(m.groupValues[1], "UTF-8") }.getOrDefault(m.groupValues[1]).trim()
         }
-        val nqt = extractParam("NQT")
-        val sn = extractParam("SN")
-        val imei = extractParam("IMEI")
-        if (nqt.isNotBlank() || sn.isNotBlank() || imei.isNotBlank()) {
-            return ParsedScan(nqt = nqt, sn = sn, imei = imei)
+        fun extractExplicit(source: String): ParsedScan? {
+            val nqt = extractParam(source, "NQT")
+            val sn = extractParam(source, "SN")
+            val imei = extractParam(source, "IMEI")
+            if (nqt.isNotBlank() || sn.isNotBlank() || imei.isNotBlank()) {
+                return ParsedScan(nqt = nqt, sn = sn, imei = imei, hasExplicitParams = true)
+            }
+            return null
+        }
+
+        extractExplicit(s)?.let { return it }
+        // 兼容支付宝/微信聚合码中对内层链接做了一次 URL 编码的情况（如 query=NQT%3Dxxxx）
+        val decodedOnce = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrDefault(s)
+        if (decodedOnce != s) {
+            extractExplicit(decodedOnce)?.let { return it }
+            val decodedTwice = runCatching { URLDecoder.decode(decodedOnce, "UTF-8") }.getOrDefault(decodedOnce)
+            if (decodedTwice != decodedOnce) {
+                extractExplicit(decodedTwice)?.let { return it }
+            }
         }
         if (s.startsWith("http", ignoreCase = true)) {
-            val tail = s.substringBefore('?').substringAfterLast('/').trim()
-            if (tail.length >= 6) return ParsedScan(sn = tail)
+            val tail = s.substringBefore('?').substringBefore('#').trimEnd('/').substringAfterLast('/').trim()
+            if (tail.length >= 6 && tail.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
+                return ParsedScan(sn = tail, fromUrlTail = true)
+            }
+            return ParsedScan()
         }
         return if (s.length >= 6 && s.all { it.isLetterOrDigit() || it == '-' || it == '_' }) {
             ParsedScan(sn = s)

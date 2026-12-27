@@ -70,7 +70,6 @@ import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
-import io.github.neoruaa.glasmio.glass.LocalControlLensBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
@@ -230,7 +229,6 @@ private fun SecondaryPageHost(content: @Composable () -> Unit) {
         GlasmioBackdropProvider(secondaryBackdrop) {
             CompositionLocalProvider(
                 LocalPageGlassBackdrop provides secondaryBackdrop,
-                LocalControlLensBackdrop provides null,
             ) {
                 content()
             }
@@ -418,7 +416,6 @@ fun AppNavHost(
                     CompositionLocalProvider(
                         LocalBottomBarOverlayPadding provides bottomContentInset,
                         LocalPageGlassBackdrop provides pageBackdrop,
-                        LocalControlLensBackdrop provides null,
                     ) {
                         NavHost(
                         navController = navController,

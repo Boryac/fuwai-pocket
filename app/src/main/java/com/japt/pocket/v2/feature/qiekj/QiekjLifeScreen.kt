@@ -485,18 +485,20 @@ class QiekjLifeViewModel @Inject constructor(
             return
         }
         if (!repo.loggedIn.value) {
-            volatile.update { it.copy(error = "请先登录胖乖账号或导入 Token 后再扫码添加设备") }
+            val tip = "请先登录胖乖账号或导入 Token 后再扫码添加设备"
+            volatile.update { it.copy(error = tip, message = tip) }
             return
         }
         viewModelScope.launch {
-            volatile.update { it.copy(busy = true, error = null) }
+            volatile.update { it.copy(busy = true, busyLabel = "正在识别胖乖设备…", error = null) }
             try {
                 val dev = repo.scanAndAddDevice(raw)
-                volatile.update { it.copy(busy = false, message = "已收藏设备：${dev.goodsName}") }
+                volatile.update { it.copy(busy = false, busyLabel = null, message = "已收藏设备：${dev.goodsName}") }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                volatile.update { it.copy(busy = false, error = e.toUserMessage()) }
+                val err = e.toUserMessage()
+                volatile.update { it.copy(busy = false, busyLabel = null, error = err, message = err) }
             }
         }
     }
