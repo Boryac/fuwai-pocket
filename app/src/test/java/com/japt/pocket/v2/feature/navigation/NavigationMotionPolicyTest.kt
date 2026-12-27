@@ -27,4 +27,60 @@ class NavigationMotionPolicyTest {
         assertEquals(0, topLevelSlideDirection(TopLevelTab.ME, null))
         assertEquals(0, topLevelSlideDirection(null, null))
     }
+
+    @Test
+    fun commitFrameBeforeSnapClampsProgressToZeroWithoutFlash() {
+        val entering = resolveTopLevelTabVisualState(
+            isActive = true,
+            isLeaving = false,
+            hasLeavingTab = true,
+            transitionDirection = 1,
+            rawProgress = 1f,
+            transitionSeq = 2,
+            activeAnimSeq = 1,
+            reduceMotion = false,
+        )
+        val leaving = resolveTopLevelTabVisualState(
+            isActive = false,
+            isLeaving = true,
+            hasLeavingTab = true,
+            transitionDirection = 1,
+            rawProgress = 1f,
+            transitionSeq = 2,
+            activeAnimSeq = 1,
+            reduceMotion = false,
+        )
+        assertEquals(0f, entering.alpha, 0.0001f)
+        assertEquals(0.10f, entering.translationXFraction, 0.0001f)
+        assertEquals(1f, leaving.alpha, 0.0001f)
+        assertEquals(0f, leaving.translationXFraction, 0.0001f)
+    }
+
+    @Test
+    fun midTransitionKeepsLeavingTabOpaqueSoCompositeAlphaStaysFull() {
+        val entering = resolveTopLevelTabVisualState(
+            isActive = true,
+            isLeaving = false,
+            hasLeavingTab = true,
+            transitionDirection = -1,
+            rawProgress = 0.5f,
+            transitionSeq = 3,
+            activeAnimSeq = 3,
+            reduceMotion = false,
+        )
+        val leaving = resolveTopLevelTabVisualState(
+            isActive = false,
+            isLeaving = true,
+            hasLeavingTab = true,
+            transitionDirection = -1,
+            rawProgress = 0.5f,
+            transitionSeq = 3,
+            activeAnimSeq = 3,
+            reduceMotion = false,
+        )
+        assertEquals(0.5f, entering.alpha, 0.0001f)
+        assertEquals(-0.05f, entering.translationXFraction, 0.0001f)
+        assertEquals(1f, leaving.alpha, 0.0001f)
+        assertEquals(0.03f, leaving.translationXFraction, 0.0001f)
+    }
 }

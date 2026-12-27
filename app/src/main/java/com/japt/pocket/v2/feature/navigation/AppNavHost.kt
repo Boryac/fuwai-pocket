@@ -157,6 +157,56 @@ internal fun topLevelSlideDirection(
 }
 
 /**
+ * 顶层保活页签在单帧渲染时的纯计算态：
+ * - 当 [activeAnimSeq] != [transitionSeq]（刚点击切页、LaunchedEffect 尚未执行 snapTo(0f) 的提交帧），
+ *   强制将有效进度钳制为 0f，彻底杜绝新页先以 alpha=1f 闪现 1 帧再跳回 0f 做动画的闪屏 Bug。
+ * - 离场页签始终保持 alpha=1f 铺底、仅做轻微视差位移，进场页签在 zIndex=1f 之上从 0f→1f 滑入淡入，
+ *   保证整个 200ms 过渡期间屏幕合成不透明度恒为 100%，无中段发灰/闪白。
+ */
+internal data class TopLevelTabVisualState(
+    val visible: Boolean,
+    val alpha: Float,
+    val translationXFraction: Float,
+)
+
+internal fun resolveTopLevelTabVisualState(
+    isActive: Boolean,
+    isLeaving: Boolean,
+    hasLeavingTab: Boolean,
+    transitionDirection: Int,
+    rawProgress: Float,
+    transitionSeq: Int,
+    activeAnimSeq: Int,
+    reduceMotion: Boolean,
+): TopLevelTabVisualState {
+    val visible = isActive || isLeaving
+    if (!visible) {
+        return TopLevelTabVisualState(visible = false, alpha = 0f, translationXFraction = 0f)
+    }
+    if (!hasLeavingTab || reduceMotion) {
+        return TopLevelTabVisualState(
+            visible = true,
+            alpha = if (isActive) 1f else 0f,
+            translationXFraction = 0f,
+        )
+    }
+    val p = (if (activeAnimSeq == transitionSeq) rawProgress else 0f).coerceIn(0f, 1f)
+    return when {
+        isActive -> TopLevelTabVisualState(
+            visible = true,
+            alpha = p,
+            translationXFraction = if (transitionDirection != 0) 0.10f * transitionDirection * (1f - p) else 0f,
+        )
+        isLeaving -> TopLevelTabVisualState(
+            visible = true,
+            alpha = 1f,
+            translationXFraction = if (transitionDirection != 0) -0.06f * transitionDirection * p else 0f,
+        )
+        else -> TopLevelTabVisualState(visible = false, alpha = 0f, translationXFraction = 0f)
+    }
+}
+
+/**
  * 二级页面的独立不透明背景宿主：
  * 直接使用零离屏图层开销的 [rememberCanvasBackdrop] 为页面顶栏液态玻璃按钮提供纯色光学背板，
  * 同时以实底背景完全遮盖下层页面，杜绝转场透图重影。
@@ -226,20 +276,25 @@ fun AppNavHost(
     var leavingTab by remember { mutableStateOf<TopLevelTab?>(null) }
     var transitionDirection by remember { mutableIntStateOf(0) }
     var transitionJustMounted by remember { mutableStateOf(false) }
+    var transitionSeq by remember { mutableIntStateOf(0) }
+    var activeAnimSeq by remember { mutableIntStateOf(0) }
     val transitionProgress = remember { Animatable(1f) }
     var disclaimerAccepted by remember { mutableStateOf(DisclaimerStore.isAccepted(context)) }
 
-    LaunchedEffect(selectedTopTab) {
+    LaunchedEffect(transitionSeq) {
+        if (transitionSeq == 0) return@LaunchedEffect
         val from = leavingTab
         if (from == null || from == selectedTopTab || reduceMotion) {
             transitionProgress.snapTo(1f)
+            activeAnimSeq = transitionSeq
             leavingTab = null
             transitionJustMounted = false
             return@LaunchedEffect
         }
         transitionProgress.snapTo(0f)
+        activeAnimSeq = transitionSeq
         if (transitionJustMounted) {
-            // 新页首次构图完成后再启动 GPU 位移/淡入，避免首帧构图耗时吃掉前几帧动画。
+            // 新页已在首帧以 alpha=0f 完成构图与测量，等待一帧落位后再启动 GPU 位移/淡入。
             withFrameNanos { }
             transitionJustMounted = false
         }
@@ -286,10 +341,18 @@ fun AppNavHost(
             if (isNewMount) {
                 mountedTabs.add(tab)
             }
-            leavingTab = selectedTopTab
-            transitionDirection = topLevelSlideDirection(selectedTopTab, tab, rtl)
-            transitionJustMounted = isNewMount
-            selectedTopTab = tab
+            if (!showBottomBar || reduceMotion) {
+                // 从二级页退回目标页签或开启减弱动态效果时直接就位，不叠加二次转场。
+                leavingTab = null
+                transitionJustMounted = false
+                selectedTopTab = tab
+            } else {
+                leavingTab = selectedTopTab
+                transitionDirection = topLevelSlideDirection(selectedTopTab, tab, rtl)
+                transitionJustMounted = isNewMount
+                selectedTopTab = tab
+                transitionSeq++
+            }
         }
     }
 
@@ -402,26 +465,18 @@ fun AppNavHost(
                                         }
                                     }
                                     .graphicsLayer {
-                                        val p = transitionProgress.value
-                                        val dir = transitionDirection
-                                        when {
-                                            !isVisible -> {
-                                                alpha = 0f
-                                                translationX = 0f
-                                            }
-                                            isActive && leavingTab != null && !reduceMotion -> {
-                                                alpha = p
-                                                translationX = if (dir != 0) size.width * 0.12f * dir * (1f - p) else 0f
-                                            }
-                                            isLeaving && !reduceMotion -> {
-                                                alpha = 1f - p
-                                                translationX = if (dir != 0) -size.width * 0.08f * dir * p else 0f
-                                            }
-                                            else -> {
-                                                alpha = 1f
-                                                translationX = 0f
-                                            }
-                                        }
+                                        val visual = resolveTopLevelTabVisualState(
+                                            isActive = isActive,
+                                            isLeaving = isLeaving,
+                                            hasLeavingTab = leavingTab != null,
+                                            transitionDirection = transitionDirection,
+                                            rawProgress = transitionProgress.value,
+                                            transitionSeq = transitionSeq,
+                                            activeAnimSeq = activeAnimSeq,
+                                            reduceMotion = reduceMotion,
+                                        )
+                                        alpha = visual.alpha
+                                        translationX = size.width * visual.translationXFraction
                                     },
                             ) {
                                 when (tab) {
