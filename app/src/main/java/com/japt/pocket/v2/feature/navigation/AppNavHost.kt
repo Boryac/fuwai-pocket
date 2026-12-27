@@ -69,6 +69,8 @@ import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.GlasmioBackdropProvider
+import io.github.neoruaa.glasmio.glass.LocalControlLensBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
@@ -222,10 +224,16 @@ private fun SecondaryPageHost(content: @Composable () -> Unit) {
             .fillMaxSize()
             .background(bg),
     ) {
-        CompositionLocalProvider(
-            LocalPageGlassBackdrop provides secondaryBackdrop,
-        ) {
-            content()
+        // 必须通过 GlasmioBackdropProvider 覆盖外层 GlasmioBackdropHost 下发的 LocalGlassBackdrop /
+        // LocalControlLensHostBackdrop / LocalBlurBackdrop，否则二级页内的 GlasmioSegmentedControl /
+        // GlasmioSwitch 会反采样包含自身的外层 LayerBackdrop，导致 libhwui RenderNode 循环递归 SIGSEGV。
+        GlasmioBackdropProvider(secondaryBackdrop) {
+            CompositionLocalProvider(
+                LocalPageGlassBackdrop provides secondaryBackdrop,
+                LocalControlLensBackdrop provides null,
+            ) {
+                content()
+            }
         }
     }
 }
@@ -400,15 +408,19 @@ fun AppNavHost(
         sampledContent = {
             val pageBg = MaterialTheme.colorScheme.background
             val pageBackdrop = rememberCanvasBackdrop(pageBg)
-            Scaffold(
-                containerColor = pageBg,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            ) { innerPadding ->
-                CompositionLocalProvider(
-                    LocalBottomBarOverlayPadding provides bottomContentInset,
-                    LocalPageGlassBackdrop provides pageBackdrop,
-                ) {
-                    NavHost(
+            // 用零离屏层开销的 CanvasBackdrop 覆盖外层 GlasmioBackdropHost 的全部背板 Local，
+            // 阻止课表页/设置页内 GlasmioSegmentedControl 与 GlasmioSwitch 递归采样外层 LayerBackdrop。
+            GlasmioBackdropProvider(pageBackdrop) {
+                Scaffold(
+                    containerColor = pageBg,
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                ) { innerPadding ->
+                    CompositionLocalProvider(
+                        LocalBottomBarOverlayPadding provides bottomContentInset,
+                        LocalPageGlassBackdrop provides pageBackdrop,
+                        LocalControlLensBackdrop provides null,
+                    ) {
+                        NavHost(
                         navController = navController,
                         startDestination = AppDestination.Home,
                         modifier = Modifier.padding(innerPadding),
@@ -809,7 +821,8 @@ fun AppNavHost(
                         }
                     }
                 }
-            },
+            }
+        },
             overlayContent = { glasmioBackdrop ->
                 // iOS 27 Glasmio 官方悬浮液态玻璃导航栏：实时折射下方滚动页面 + 原生拖动果冻透镜。
                 AnimatedVisibility(
