@@ -46,11 +46,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +64,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
@@ -489,6 +494,28 @@ internal fun classifyAppleHudTone(message: String): AppleHudTone {
 @Composable
 fun Modifier.sheetImeAndNavBarsPadding(): Modifier =
     this.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+
+/**
+ * 拦截底部弹层（ModalBottomSheet）内滚动列表滑到底部后残留的上滑越界增量（available.y < 0），
+ * 阻止该增量透传给 ModalBottomSheet 的拖拽拉伸状态机引发“上下抽搐”，
+ * 同时完整保留滚回顶部时的下拉关闭手势（available.y > 0）。
+ */
+@Composable
+fun Modifier.consumeUpwardOverscroll(): Modifier {
+    val connection = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+        }
+    }
+    return this.nestedScroll(connection)
+}
 
 /**
  * 全局居中提示总线：供非 Scaffold 作用域（如返回键退出、启动更新弹窗、工具函数复制提示等）直接触发

@@ -3,7 +3,6 @@ package com.japt.pocket.v2.feature.tools
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,7 +35,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -69,6 +67,7 @@ import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -96,16 +95,17 @@ class ToolsViewModel @Inject constructor(
     private val campusCodeRepository: CampusCodeRepository,
 ) : ViewModel() {
     init {
-        // 审批、撤销或拉黑都可能在别处发生；每次重建工具页时向服务端同步入口状态。
-        // 权限本身仍由每个聊天请求在服务端复核，这里只负责不让入口与真实授权长期不一致。
-        viewModelScope.launch {
+        // 延后到页签切入动效结束后再在 IO 线程同步入口权限与预热吉职码会话，避免与首帧抢占主线程。
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(400L)
             val account = authSession.accountInfo.value
             val studentId = account.casAccountHint?.takeIf { it.isNotBlank() }
                 ?: account.zfAccountHint?.takeIf { it.isNotBlank() }
                 ?: return@launch
             chatGateway.accessStatus(studentId)
         }
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
+            delay(400L)
             campusCodeRepository.prewarmSessionIfConnected()
         }
     }
@@ -162,7 +162,6 @@ fun ToolsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val haptics = LocalHapticFeedback.current
-    val context = LocalContext.current
     val columns = toolGridColumns(LocalDensity.current.fontScale)
 
     LaunchedEffect(scrollToTopTick) {

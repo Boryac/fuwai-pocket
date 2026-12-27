@@ -241,6 +241,63 @@ class LogisticsViewModel @Inject constructor(
         }
     }
 
+    fun deleteGuestbookPost(id: String, onDone: () -> Unit = {}) {
+        if (id.isBlank()) return
+        runMutation("已删除留言") { token ->
+            val res = repo.deleteGuestbookPost(id)
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            _state.update { cur ->
+                if (!isCurrent(token)) return@update cur
+                cur.copy(
+                    guestbook = cur.guestbook.filterNot { it.id == id },
+                    selectedGuestbook = if (cur.selectedGuestbook?.id == id) null else cur.selectedGuestbook,
+                )
+            }
+            onDone()
+            refreshTab(1, silent = true)
+            res
+        }
+    }
+
+    fun deleteGuestbookReply(gid: String, replyId: String) {
+        if (replyId.isBlank()) return
+        runMutation("已删除回复") { token ->
+            val res = repo.deleteGuestbookPost(replyId)
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            val fresh = try {
+                repo.fetchGuestbookDetail(gid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            _state.update { cur ->
+                if (!isCurrent(token)) return@update cur
+                val updatedDetail = fresh ?: cur.selectedGuestbook?.let { post ->
+                    if (post.id == gid) post.copy(replies = post.replies.filterNot { it.id == replyId }) else post
+                }
+                cur.copy(selectedGuestbook = updatedDetail)
+            }
+            refreshTab(1, silent = true)
+            res
+        }
+    }
+
+    fun deleteLostFound(id: String) {
+        if (id.isBlank()) return
+        runMutation("已删除信息") { token ->
+            val res = repo.deleteLostFound(id)
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            _state.update { cur ->
+                if (!isCurrent(token)) return@update cur
+                cur.copy(lostFoundItems = cur.lostFoundItems.filterNot { it.id == id })
+            }
+            refreshTab(2, silent = true)
+            res
+        }
+    }
+
     fun createLostFound(
         typeId: String,
         msg: String,
@@ -314,6 +371,45 @@ class LogisticsViewModel @Inject constructor(
             if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
             onDone()
             refreshTab(3, silent = true)
+            res
+        }
+    }
+
+    fun deleteSecondHandItem(id: String, onDone: () -> Unit = {}) {
+        if (id.isBlank()) return
+        runMutation("已删除宝贝") { token ->
+            val res = repo.deleteSecondHandItem(id)
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            _state.update { cur ->
+                if (!isCurrent(token)) return@update cur
+                cur.copy(
+                    secondHand = cur.secondHand.filterNot { it.id == id },
+                    selectedTrading = if (cur.selectedTrading?.id == id) null else cur.selectedTrading,
+                )
+            }
+            onDone()
+            refreshTab(3, silent = true)
+            res
+        }
+    }
+
+    fun deleteSecondHandComment(tradId: String, msgId: String) {
+        if (msgId.isBlank()) return
+        runMutation("留言已删除") { token ->
+            val res = repo.deleteSecondHandComment(msgId)
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            val fresh = try {
+                repo.fetchSecondHandComments(tradId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (!isCurrent(token)) throw CancellationException("后勤账号已切换")
+            _state.update { cur ->
+                if (!isCurrent(token)) return@update cur
+                cur.copy(tradingComments = fresh ?: cur.tradingComments.filterNot { it.id == msgId })
+            }
             res
         }
     }

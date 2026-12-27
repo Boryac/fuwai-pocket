@@ -27,10 +27,14 @@ class LogisticsPolicyTest {
             "/api/leavemsg/create",
             "/api/unitify/uploadfile",
             "/api/guestbook/create",
+            "/api/guestbook/delete",
             "/api/lost/create",
+            "/api/lost/del",
             "/api/oldtrading/put",
             "/api/oldtrading/leavemsg/create",
+            "/api/oldtrading/leavemsg/delete",
             "/api/oldtrading/create",
+            "/api/oldtrading/delete",
             "/api/order/getX",
             "/api/order/get/create",
             "/api/order/get?next=/api/order/create",
@@ -68,10 +72,14 @@ class LogisticsPolicyTest {
         assertEquals("补充报修留言", LogisticsRequestPolicy.writeActionLabel("/api/leavemsg/create"))
         assertEquals("上传图片", LogisticsRequestPolicy.writeActionLabel("/api/unitify/uploadfile"))
         assertEquals("提交留言/回复", LogisticsRequestPolicy.writeActionLabel("/api/guestbook/create"))
+        assertEquals("删除意见通留言", LogisticsRequestPolicy.writeActionLabel("/api/guestbook/delete"))
         assertEquals("发布失物招领", LogisticsRequestPolicy.writeActionLabel("/api/lost/create"))
+        assertEquals("删除失物招领", LogisticsRequestPolicy.writeActionLabel("/api/lost/del"))
         assertEquals("更新二手交易", LogisticsRequestPolicy.writeActionLabel("/api/oldtrading/put"))
         assertEquals("提交二手评论", LogisticsRequestPolicy.writeActionLabel("/api/oldtrading/leavemsg/create"))
+        assertEquals("删除二手留言", LogisticsRequestPolicy.writeActionLabel("/api/oldtrading/leavemsg/delete"))
         assertEquals("发布二手物品", LogisticsRequestPolicy.writeActionLabel("/api/oldtrading/create"))
+        assertEquals("删除二手宝贝", LogisticsRequestPolicy.writeActionLabel("/api/oldtrading/delete"))
         assertEquals("操作", LogisticsRequestPolicy.writeActionLabel("/api/unknown/write"))
     }
 }

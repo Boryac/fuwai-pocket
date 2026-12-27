@@ -53,10 +53,14 @@ object LogisticsRequestPolicy {
         "/api/leavemsg/create" -> "补充报修留言"
         "/api/unitify/uploadfile" -> "上传图片"
         "/api/guestbook/create" -> "提交留言/回复"
+        "/api/guestbook/delete" -> "删除意见通留言"
         "/api/lost/create" -> "发布失物招领"
+        "/api/lost/del" -> "删除失物招领"
         "/api/oldtrading/put" -> "更新二手交易"
         "/api/oldtrading/leavemsg/create" -> "提交二手评论"
+        "/api/oldtrading/leavemsg/delete" -> "删除二手留言"
         "/api/oldtrading/create" -> "发布二手物品"
+        "/api/oldtrading/delete" -> "删除二手宝贝"
         else -> "操作"
     }
 }

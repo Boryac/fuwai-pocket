@@ -15,11 +15,13 @@ import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -83,13 +85,10 @@ class MeViewModel @Inject constructor(
             snapshot = cached?.value,
             phoneHint = wanxiaoCardRepository.savedPhoneHint(),
         )
-    }.stateIn(
+    }.flowOn(Dispatchers.IO).stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = MeWanxiaoCardStatus(
-            connected = wanxiaoCardRepository.hasLoginSession(),
-            phoneHint = wanxiaoCardRepository.savedPhoneHint(),
-        ),
+        initialValue = MeWanxiaoCardStatus(),
     )
 
     fun signOut(kind: AuthKind) {

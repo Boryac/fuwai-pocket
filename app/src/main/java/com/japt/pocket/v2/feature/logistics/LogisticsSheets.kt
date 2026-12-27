@@ -3,8 +3,6 @@ package com.japt.pocket.v2.feature.logistics
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,12 +11,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +54,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.HyperInlineAction
+import com.japt.pocket.v2.core.designsystem.consumeUpwardOverscroll
 import com.japt.pocket.v2.core.designsystem.sheetImeAndNavBarsPadding
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
@@ -124,12 +124,15 @@ internal fun CreateRepairSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -390,12 +393,18 @@ internal fun CreateGuestbookSheet(
         if (uri != null && photoPaths.size < 3) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -439,22 +448,38 @@ internal fun GuestbookDetailSheet(
     post: GuestbookPost,
     loading: Boolean,
     submitting: Boolean,
+    canDeletePost: Boolean = false,
+    currentUserName: String = "",
     onReply: (String, () -> Unit) -> Unit,
+    onDeletePost: (() -> Unit)? = null,
+    onDeleteReply: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var replyText by remember { mutableStateOf("") }
+    var confirmDeletePost by remember { mutableStateOf(false) }
+    var confirmDeleteReplyId by remember { mutableStateOf<String?>(null) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 StatusPill(
                     text = post.type,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -464,7 +489,20 @@ internal fun GuestbookDetailSheet(
                     text = "${post.uname} · ${post.timeText}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
+                if (canDeletePost && onDeletePost != null) {
+                    HyperInlineAction(
+                        onClick = { confirmDeletePost = true },
+                        enabled = !submitting,
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        textStyle = MaterialTheme.typography.labelSmall,
+                    ) {
+                        Text("删除", maxLines = 1, softWrap = false)
+                    }
+                }
             }
             Text(text = post.msg, style = MaterialTheme.typography.bodyLarge)
             if (post.school.isNotBlank()) {
@@ -490,17 +528,40 @@ internal fun GuestbookDetailSheet(
                 )
             } else {
                 post.replies.forEach { rep ->
+                    val canDeleteReply = onDeleteReply != null &&
+                        rep.id.isNotBlank() &&
+                        currentUserName.isNotBlank() &&
+                        rep.uname.trim().equals(currentUserName.trim(), ignoreCase = true)
                     Surface(
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "${rep.uname.ifBlank { rep.type }} · ${rep.timeText}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${rep.uname.ifBlank { rep.type }} · ${rep.timeText}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (canDeleteReply) {
+                                    HyperInlineAction(
+                                        onClick = { confirmDeleteReplyId = rep.id },
+                                        enabled = !submitting,
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                        textStyle = MaterialTheme.typography.labelSmall,
+                                    ) {
+                                        Text("删除", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                             Text(text = rep.msg, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -528,6 +589,46 @@ internal fun GuestbookDetailSheet(
             Spacer(Modifier.height(12.dp))
         }
     }
+
+    if (confirmDeletePost && onDeletePost != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeletePost = false },
+            title = { Text("确认删除这条留言？") },
+            text = { Text("删除后该留言及其回复将无法恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        confirmDeletePost = false
+                        onDeletePost()
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletePost = false }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmDeleteReplyId?.let { targetReplyId ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteReplyId = null },
+            title = { Text("确认删除这条回复？") },
+            text = { Text("删除后不可恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        confirmDeleteReplyId = null
+                        onDeleteReply?.invoke(targetReplyId)
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteReplyId = null }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -543,7 +644,7 @@ internal fun CreateLostFoundSheet(
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var typeId by remember { mutableStateOf(initialTypeId) }
+    var typeId by remember { mutableStateOf(if (initialTypeId == "2") "2" else "1") }
     var msg by remember { mutableStateOf("") }
     var linkman by remember(profile) { mutableStateOf(profile?.username.orEmpty()) }
     var tel by remember(profile) { mutableStateOf(profile?.mobile.orEmpty()) }
@@ -553,12 +654,18 @@ internal fun CreateLostFoundSheet(
         if (uri != null && photoPaths.size < 3) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -643,12 +750,18 @@ internal fun CreateSecondHandSheet(
         if (uri != null && photoPaths.size < 6) onUploadPhoto(uri.toString()) { photoPaths += it }
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -754,12 +867,17 @@ internal fun SecondHandDetailSheet(
     comments: List<SecondHandComment>,
     loading: Boolean,
     submitting: Boolean,
+    canDeleteItem: Boolean = false,
     onComment: (String, () -> Unit) -> Unit,
+    onDeleteItem: (() -> Unit)? = null,
+    onDeleteComment: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var msgText by remember { mutableStateOf("") }
+    var confirmDeleteItem by remember { mutableStateOf(false) }
+    var confirmDeleteCommentId by remember { mutableStateOf<String?>(null) }
 
     fun copyText(label: String, value: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -767,12 +885,18 @@ internal fun SecondHandDetailSheet(
         AppCenterHudBus.show("已复制$label")
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .sheetImeAndNavBarsPadding()
+                .consumeUpwardOverscroll()
                 .verticalScroll(rememberScrollState())
+                .sheetImeAndNavBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -836,6 +960,18 @@ internal fun SecondHandDetailSheet(
                                 label = { Text("微信/QQ ${item.wxqq}") },
                             )
                         }
+                        if (canDeleteItem && onDeleteItem != null) {
+                            HyperInlineAction(
+                                onClick = { confirmDeleteItem = true },
+                                enabled = !submitting,
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                textStyle = MaterialTheme.typography.labelMedium,
+                            ) {
+                                Text("删除宝贝", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -853,7 +989,30 @@ internal fun SecondHandDetailSheet(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("${c.username} · ${c.createTime}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "${c.username} · ${c.createTime}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (c.canDelete && c.id.isNotBlank() && onDeleteComment != null) {
+                                    HyperInlineAction(
+                                        onClick = { confirmDeleteCommentId = c.id },
+                                        enabled = !submitting,
+                                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                        textStyle = MaterialTheme.typography.labelSmall,
+                                    ) {
+                                        Text("删除", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
                             Text(c.message, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
@@ -880,6 +1039,46 @@ internal fun SecondHandDetailSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (confirmDeleteItem && onDeleteItem != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteItem = false },
+            title = { Text("确认删除这条闲置信息？") },
+            text = { Text("删除后将从二手市场下架，无法恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        confirmDeleteItem = false
+                        onDeleteItem()
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteItem = false }) { Text("取消") }
+            },
+        )
+    }
+
+    confirmDeleteCommentId?.let { targetCommentId ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteCommentId = null },
+            title = { Text("确认删除这条留言？") },
+            text = { Text("删除后不可恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !submitting,
+                    onClick = {
+                        confirmDeleteCommentId = null
+                        onDeleteComment?.invoke(targetCommentId)
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteCommentId = null }) { Text("取消") }
+            },
+        )
     }
 }
 

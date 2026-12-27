@@ -112,7 +112,6 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
-    onOpenScheduleSettings: () -> Unit,
     onOpenAccountCenter: () -> Unit = {},
     onOpenNotificationSettings: () -> Unit = {},
     onOpenPrivacySecurity: () -> Unit = {},
@@ -448,45 +447,7 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 2. 课表与作息 ───────────────────────────────────────────────────
-            item(key = "sec_schedule") {
-                Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
-                    SettingsSectionLabel("课表与作息")
-                    BentoCard(
-                        onClick = onOpenScheduleSettings,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Ios3dIconTile(
-                                systemName = "calendar",
-                                startColor = Ios3dGradients.Blue.first,
-                                endColor = Ios3dGradients.Blue.second,
-                                size = 36.dp,
-                                iconSize = 18.dp,
-                                cornerRadius = 10.dp,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("课表与作息设置", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    "开学日期、外观与作息时间",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            MorphIcon(
-                                AppIcons.ChevronRight,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                size = 20.dp,
-                            )
-                        }
-                    }
-                }
-            }
+            // ── 2. 账号与系统服务（课表与作息设置统一收口在课表页入口，避免重复） ──────
 
             // ── 2.5 通知提醒、安全隐私与同步策略 ──────────────────────────────────
             item(key = "sec_notif_privacy") {

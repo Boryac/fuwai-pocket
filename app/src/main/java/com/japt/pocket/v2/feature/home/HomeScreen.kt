@@ -137,6 +137,7 @@ fun HomeScreen(
     onOpenLogin: (AuthKind) -> Unit,
     onOpenDestination: (AppDestination) -> Unit,
     scrollToTopTick: Int = 0,
+    isTabActive: Boolean = true,
     announcementBanner: @Composable () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
@@ -173,10 +174,17 @@ fun HomeScreen(
             show = { snackbar.showSnackbar(it) },
         )
     }
-    BackHandler(enabled = state.editingHomeLayout) {
+    BackHandler(enabled = isTabActive && state.editingHomeLayout) {
         viewModel.finishHomeLayoutEditing()
     }
-    // 编辑态只是首页内的临时模式；切到其他底部页签时自动结束，回来看到的是真实首页而非残留编辑器。
+    // 编辑态只是首页内的临时模式；从首页切到其他底部页签或销毁时自动结束，避免从设置进入编辑态时误清除。
+    var wasTabActive by remember { mutableStateOf(isTabActive) }
+    LaunchedEffect(isTabActive) {
+        if (wasTabActive && !isTabActive) {
+            viewModel.finishHomeLayoutEditing()
+        }
+        wasTabActive = isTabActive
+    }
     DisposableEffect(viewModel) {
         onDispose { viewModel.finishHomeLayoutEditing() }
     }

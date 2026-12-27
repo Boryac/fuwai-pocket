@@ -3,63 +3,56 @@ package com.japt.pocket.v2.feature.navigation
 import android.app.Activity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
-import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavDestination.Companion.hierarchy
 import androidx.navigation.NavGraphBuilder
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -76,6 +69,7 @@ import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.rememberReduceMotion
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
+import io.github.neoruaa.glasmio.glass.render.backdrops.rememberCanvasBackdrop
 import io.github.neoruaa.glasmio.icons.SfSymbol
 import io.github.neoruaa.glasmio.ui.CompactBottomControlSize
 import io.github.neoruaa.glasmio.ui.GlasmioNavigationBar
@@ -162,24 +156,22 @@ internal fun topLevelSlideDirection(
     return if (rtl) -logicalDirection else logicalDirection
 }
 
-private fun topLevelTabOf(destination: NavDestination?): TopLevelTab? =
-    TopLevelTab.entries.firstOrNull { tab ->
-        destination?.hierarchy?.any { it.hasRoute(tab.destination::class) } == true
-    }
-
 /**
  * 二级页面的独立不透明背景宿主：
- * 液态玻璃下自带静态氛围底板，简约模式下自带实底，保证推入/退出过渡时完全遮盖下层页面，
- * 彻底杜绝“我的”顶部封面图等底层内容在转场期间透过顶栏或卡片缝隙闪现。
+ * 直接使用零离屏图层开销的 [rememberCanvasBackdrop] 为页面顶栏液态玻璃按钮提供纯色光学背板，
+ * 同时以实底背景完全遮盖下层页面，杜绝转场透图重影。
  */
 private val BottomBarOverlayHeight = 92.dp
 
 @Composable
 private fun SecondaryPageHost(content: @Composable () -> Unit) {
-    GlasmioBackdropHost(
-        sampledColor = MaterialTheme.colorScheme.background,
-        modifier = Modifier.fillMaxSize(),
-    ) { secondaryBackdrop ->
+    val bg = MaterialTheme.colorScheme.background
+    val secondaryBackdrop = rememberCanvasBackdrop(bg)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bg),
+    ) {
         CompositionLocalProvider(
             LocalPageGlassBackdrop provides secondaryBackdrop,
         ) {
@@ -205,6 +197,8 @@ fun AppNavHost(
     pendingNotificationRoute: String? = null,
     onConsumeNotificationRoute: () -> Unit = {},
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredNavBarStyle = navBarStyle
     val navController = rememberNavController()
     val reduceMotion = rememberReduceMotion()
     val context = LocalContext.current
@@ -212,37 +206,73 @@ fun AppNavHost(
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
-    val showBottomBar = TopLevelTab.entries.any { tab ->
-        currentDest?.hierarchy?.any { it.hasRoute(tab.destination::class) } == true
-    }
+    val showBottomBar = currentDest?.hierarchy?.any { it.hasRoute(AppDestination.Home::class) } == true
     var homeScrollTopTick by remember { mutableIntStateOf(0) }
     var scheduleJumpCurrentWeekTick by remember { mutableIntStateOf(0) }
     var toolsScrollTopTick by remember { mutableIntStateOf(0) }
     var meScrollTopTick by remember { mutableIntStateOf(0) }
     var lastBackPressedAt by remember { mutableLongStateOf(0L) }
-    val initialRoute = remember {
+    val startTopTab = remember {
         when (startTab) {
-            StartTabPref.HOME -> AppDestination.Home
-            StartTabPref.SCHEDULE -> AppDestination.Schedule
+            StartTabPref.HOME -> TopLevelTab.HOME
+            StartTabPref.SCHEDULE -> TopLevelTab.SCHEDULE
         }
     }
-    val onStartDestination = currentDest?.hierarchy?.any { it.hasRoute(initialRoute::class) } == true
-    BackHandler(enabled = onStartDestination) {
-        val now = System.currentTimeMillis()
-        if (now - lastBackPressedAt < 2_000L) {
-            (context as? Activity)?.finish()
-        } else {
-            lastBackPressedAt = now
-            AppCenterHudBus.show("再按一次退出吉通")
+    var selectedTopTab by rememberSaveable { mutableStateOf(startTopTab) }
+    val mountedTabs = remember { mutableStateListOf(startTopTab) }
+    if (selectedTopTab !in mountedTabs) {
+        mountedTabs.add(selectedTopTab)
+    }
+    var leavingTab by remember { mutableStateOf<TopLevelTab?>(null) }
+    var transitionDirection by remember { mutableIntStateOf(0) }
+    var transitionJustMounted by remember { mutableStateOf(false) }
+    val transitionProgress = remember { Animatable(1f) }
+    var disclaimerAccepted by remember { mutableStateOf(DisclaimerStore.isAccepted(context)) }
+
+    LaunchedEffect(selectedTopTab) {
+        val from = leavingTab
+        if (from == null || from == selectedTopTab || reduceMotion) {
+            transitionProgress.snapTo(1f)
+            leavingTab = null
+            transitionJustMounted = false
+            return@LaunchedEffect
+        }
+        transitionProgress.snapTo(0f)
+        if (transitionJustMounted) {
+            // 新页首次构图完成后再启动 GPU 位移/淡入，避免首帧构图耗时吃掉前几帧动画。
+            withFrameNanos { }
+            transitionJustMounted = false
+        }
+        transitionProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        )
+        leavingTab = null
+    }
+
+    // 冷启动首帧稳定后在后台空闲分批预热其余顶层页签（隐藏态不参与 placement/draw，零首帧负担）。
+    LaunchedEffect(disclaimerAccepted) {
+        if (!disclaimerAccepted) return@LaunchedEffect
+        delay(1_100L)
+        for (tab in TopLevelTab.entries) {
+            if (tab !in mountedTabs && showBottomBar) {
+                withFrameNanos { }
+                if (tab !in mountedTabs) {
+                    mountedTabs.add(tab)
+                }
+                delay(280L)
+            }
         }
     }
 
     fun openLogin(kind: AuthKind) = navController.navigate(loginDestinationFor(kind))
 
     fun switchTab(tab: TopLevelTab, alreadySelected: Boolean, withHaptic: Boolean = true) {
-        // 拖动切换在指针每跨过一个图标时已经给过反馈，松手落位不再重复震动。
         if (withHaptic) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        if (alreadySelected) {
+        if (!showBottomBar) {
+            navController.popBackStack<AppDestination.Home>(inclusive = false)
+        }
+        if (alreadySelected && showBottomBar && tab == selectedTopTab) {
             when (tab) {
                 TopLevelTab.HOME -> homeScrollTopTick++
                 TopLevelTab.SCHEDULE -> scheduleJumpCurrentWeekTick++
@@ -251,10 +281,29 @@ fun AppNavHost(
             }
             return
         }
-        navController.navigate(tab.destination) {
-            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        if (tab != selectedTopTab) {
+            val isNewMount = tab !in mountedTabs
+            if (isNewMount) {
+                mountedTabs.add(tab)
+            }
+            leavingTab = selectedTopTab
+            transitionDirection = topLevelSlideDirection(selectedTopTab, tab, rtl)
+            transitionJustMounted = isNewMount
+            selectedTopTab = tab
+        }
+    }
+
+    BackHandler(enabled = showBottomBar) {
+        if (selectedTopTab != startTopTab) {
+            switchTab(startTopTab, alreadySelected = false, withHaptic = false)
+        } else {
+            val now = System.currentTimeMillis()
+            if (now - lastBackPressedAt < 2_000L) {
+                (context as? Activity)?.finish()
+            } else {
+                lastBackPressedAt = now
+                AppCenterHudBus.show("再按一次退出吉通")
+            }
         }
     }
 
@@ -273,10 +322,6 @@ fun AppNavHost(
     }
 
     val bottomContentInset = if (showBottomBar) BottomBarOverlayHeight else 0.dp
-    val topLevelRoutes = remember { TopLevelTab.entries.map { it.destination::class } }
-    fun isTopLevel(dest: NavDestination?): Boolean =
-        topLevelRoutes.any { cls -> dest?.hasRoute(cls) == true }
-
     val glasmioTabs = remember {
         listOf(
             GlasmioTabItem(TopLevelTab.HOME, TopLevelTab.HOME.label, SfSymbol.HouseFilled),
@@ -285,163 +330,140 @@ fun AppNavHost(
             GlasmioTabItem(TopLevelTab.ME, TopLevelTab.ME.label, SfSymbol.PersonFilled),
         )
     }
-    val selectedTopTab = topLevelTabOf(currentDest) ?: TopLevelTab.HOME
     val navCompactProgress = remember { mutableFloatStateOf(0f) }
 
     GlasmioBackdropHost(
         modifier = Modifier.fillMaxSize(),
         sampledContent = {
-            GlasmioBackdropHost(
-                sampledColor = MaterialTheme.colorScheme.background,
-                modifier = Modifier.fillMaxSize(),
-            ) { pageBackdrop ->
-                Scaffold(
-                    containerColor = Color.Transparent,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                ) { innerPadding ->
-                    CompositionLocalProvider(
-                        LocalBottomBarOverlayPadding provides bottomContentInset,
-                        LocalPageGlassBackdrop provides pageBackdrop,
+            val pageBg = MaterialTheme.colorScheme.background
+            val pageBackdrop = rememberCanvasBackdrop(pageBg)
+            Scaffold(
+                containerColor = pageBg,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            ) { innerPadding ->
+                CompositionLocalProvider(
+                    LocalBottomBarOverlayPadding provides bottomContentInset,
+                    LocalPageGlassBackdrop provides pageBackdrop,
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = AppDestination.Home,
+                        modifier = Modifier.padding(innerPadding),
+                        enterTransition = {
+                            // 二级页实体不透明推入：全屏宽度从右侧丝滑盖过旧页，零透图重影。
+                            slideInHorizontally(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                initialOffsetX = { it },
+                            )
+                        },
+                        exitTransition = {
+                            // 纯 iOS 视差横滑退场：不缩小页面比例，杜绝全幅封面页（如“我的”）顶部/底部在转场时漏白。
+                            slideOutHorizontally(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                targetOffsetX = { -(it * 0.24f).toInt() },
+                            ) + fadeOut(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
+                                targetAlpha = 0.82f,
+                            )
+                        },
+                        popEnterTransition = {
+                            slideInHorizontally(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                initialOffsetX = { -(it * 0.24f).toInt() },
+                            ) + fadeIn(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
+                                initialAlpha = 0.82f,
+                            )
+                        },
+                        popExitTransition = {
+                            slideOutHorizontally(
+                                animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
+                                targetOffsetX = { it },
+                            )
+                        },
                     ) {
-                        NavHost(
-                                navController = navController,
-                                startDestination = initialRoute,
-                                modifier = Modifier.padding(innerPadding),
-                            enterTransition = {
-                                val fromTab = topLevelTabOf(initialState.destination)
-                                val toTab = topLevelTabOf(targetState.destination)
-                                if (fromTab != null && toTab != null) {
-                                    val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                    if (direction != 0) {
-                                        slideInHorizontally(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                                            initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
-                                        ) + fadeIn(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                        )
-                                    } else {
-                                        fadeIn(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                        )
-                                    }
-                                } else {
-                                    // 二级页实体不透明推入：全屏宽度从右侧丝滑盖过旧页，零透图重影。
-                                    slideInHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
-                                        initialOffsetX = { it },
-                                    )
-                                }
-                            },
-                            exitTransition = {
-                                val fromTab = topLevelTabOf(initialState.destination)
-                                val toTab = topLevelTabOf(targetState.destination)
-                                if (fromTab != null && toTab != null) {
-                                    val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                    if (direction != 0) {
-                                        slideOutHorizontally(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                                            targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
-                                        ) + fadeOut(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                        )
-                                    } else {
-                                        fadeOut(
-                                            animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                        )
-                                    }
-                                } else {
-                                    // 纯 iOS 视差横滑退场：不缩小页面比例，杜绝全幅封面页（如“我的”）顶部/底部在转场时漏白。
-                                    slideOutHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
-                                        targetOffsetX = { -(it * 0.24f).toInt() },
-                                    ) + fadeOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
-                                        targetAlpha = 0.82f,
-                                    )
-                                }
-                            },
-                            popEnterTransition = {
-                                // 顶层页面经 popUpTo(saveState) 返回左侧标签时同样走方向性横移。
-                                val fromTab = topLevelTabOf(initialState.destination)
-                                val toTab = topLevelTabOf(targetState.destination)
-                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                if (fromTab != null && toTab != null && direction != 0) {
-                                    slideInHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                                        initialOffsetX = { fullWidth -> (fullWidth * 0.20f * direction).toInt() },
-                                    ) + fadeIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                    )
-                                } else {
-                                    slideInHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
-                                        initialOffsetX = { -(it * 0.24f).toInt() },
-                                    ) + fadeIn(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultEffects(),
-                                        initialAlpha = 0.82f,
-                                    )
-                                }
-                            },
-                            popExitTransition = {
-                                val fromTab = topLevelTabOf(initialState.destination)
-                                val toTab = topLevelTabOf(targetState.destination)
-                                val direction = topLevelSlideDirection(fromTab, toTab, rtl)
-                                if (fromTab != null && toTab != null && direction != 0) {
-                                    slideOutHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.defaultSpatial(IntOffset.VisibilityThreshold),
-                                        targetOffsetX = { fullWidth -> (-fullWidth * 0.14f * direction).toInt() },
-                                    ) + fadeOut(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.fastEffects(),
-                                    )
-                                } else {
-                                    slideOutHorizontally(
-                                        animationSpec = if (reduceMotion) snap() else AppMotion.pushSpatial(IntOffset.VisibilityThreshold),
-                                        targetOffsetX = { it },
-                                    )
-                                }
-                            },
-                        ) {
             composable<AppDestination.Home> {
-                HomeScreen(
-                    scrollToTopTick = homeScrollTopTick,
-                    onOpenSchedule = { switchTab(TopLevelTab.SCHEDULE, alreadySelected = false) },
-                    onOpenTools = { switchTab(TopLevelTab.TOOLS, alreadySelected = false) },
-                    onOpenLogin = ::openLogin,
-                    onOpenDestination = { dest -> navController.navigate(dest) },
-                    announcementBanner = {
-                        HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
-                    },
-                )
-            }
-            composable<AppDestination.Schedule> {
-                ScheduleScreen(
-                    jumpToCurrentWeekTick = scheduleJumpCurrentWeekTick,
-                    onOpenLogin = ::openLogin,
-                    onOpenSettings = { navController.navigate(AppDestination.ScheduleSettings) },
-                )
-            }
-            composable<AppDestination.Tools> {
-                ToolsScreen(
-                    scrollToTopTick = toolsScrollTopTick,
-                    onOpenDestination = { dest -> navController.navigate(dest) },
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    for (tab in mountedTabs) {
+                        key(tab) {
+                            val isActive = tab == selectedTopTab
+                            val isLeaving = tab == leavingTab && !isActive
+                            val isVisible = isActive || isLeaving
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(if (isActive) 1f else 0f)
+                                    .layout { measurable, constraints ->
+                                        val placeable = measurable.measure(constraints)
+                                        layout(constraints.maxWidth, constraints.maxHeight) {
+                                            if (isVisible) {
+                                                placeable.place(0, 0)
+                                            }
+                                        }
+                                    }
+                                    .graphicsLayer {
+                                        val p = transitionProgress.value
+                                        val dir = transitionDirection
+                                        when {
+                                            !isVisible -> {
+                                                alpha = 0f
+                                                translationX = 0f
+                                            }
+                                            isActive && leavingTab != null && !reduceMotion -> {
+                                                alpha = p
+                                                translationX = if (dir != 0) size.width * 0.12f * dir * (1f - p) else 0f
+                                            }
+                                            isLeaving && !reduceMotion -> {
+                                                alpha = 1f - p
+                                                translationX = if (dir != 0) -size.width * 0.08f * dir * p else 0f
+                                            }
+                                            else -> {
+                                                alpha = 1f
+                                                translationX = 0f
+                                            }
+                                        }
+                                    },
+                            ) {
+                                when (tab) {
+                                    TopLevelTab.HOME -> HomeScreen(
+                                        scrollToTopTick = homeScrollTopTick,
+                                        isTabActive = isActive && showBottomBar,
+                                        onOpenSchedule = { switchTab(TopLevelTab.SCHEDULE, alreadySelected = false) },
+                                        onOpenTools = { switchTab(TopLevelTab.TOOLS, alreadySelected = false) },
+                                        onOpenLogin = ::openLogin,
+                                        onOpenDestination = { dest -> navController.navigate(dest) },
+                                        announcementBanner = {
+                                            HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
+                                        },
+                                    )
+                                    TopLevelTab.SCHEDULE -> ScheduleScreen(
+                                        jumpToCurrentWeekTick = scheduleJumpCurrentWeekTick,
+                                        onOpenLogin = ::openLogin,
+                                        onOpenSettings = { navController.navigate(AppDestination.ScheduleSettings) },
+                                    )
+                                    TopLevelTab.TOOLS -> ToolsScreen(
+                                        scrollToTopTick = toolsScrollTopTick,
+                                        onOpenDestination = { dest -> navController.navigate(dest) },
+                                    )
+                                    TopLevelTab.ME -> MeScreen(
+                                        scrollToTopTick = meScrollTopTick,
+                                        onOpenLogin = ::openLogin,
+                                        onOpenAcademic = { navController.navigate(AppDestination.Academic) },
+                                        onOpenCampusCard = { navController.navigate(AppDestination.CampusCard) },
+                                        onOpenSettings = { navController.navigate(AppDestination.Settings) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             secondaryScreen<AppDestination.ScheduleSettings> {
                 ScheduleSettingsScreen(onBack = { navController.popBackStack() })
             }
-            composable<AppDestination.Me> {
-                MeScreen(
-                    scrollToTopTick = meScrollTopTick,
-                    onOpenLogin = ::openLogin,
-                    onOpenAcademic = { navController.navigate(AppDestination.Academic) },
-                    onOpenCampusCard = { navController.navigate(AppDestination.CampusCard) },
-                    onOpenSettings = { navController.navigate(AppDestination.Settings) },
-                )
-            }
             secondaryScreen<AppDestination.Settings> {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenScheduleSettings = { navController.navigate(AppDestination.ScheduleSettings) },
                     onOpenAccountCenter = { navController.navigate(AppDestination.AccountCenter) },
                     onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
                     onOpenPrivacySecurity = { navController.navigate(AppDestination.PrivacySecurity) },
@@ -732,7 +754,6 @@ fun AppNavHost(
                         }
                     }
                 }
-                }
             },
             overlayContent = { glasmioBackdrop ->
                 // iOS 27 Glasmio 官方悬浮液态玻璃导航栏：实时折射下方滚动页面 + 原生拖动果冻透镜。
@@ -769,7 +790,6 @@ fun AppNavHost(
             },
         )
 
-    var disclaimerAccepted by remember { mutableStateOf(DisclaimerStore.isAccepted(context)) }
     if (!disclaimerAccepted) {
         FirstLaunchDisclaimerDialog(
             onAccept = {

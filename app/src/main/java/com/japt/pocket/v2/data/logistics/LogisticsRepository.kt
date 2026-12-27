@@ -224,15 +224,24 @@ class LogisticsRepository @Inject constructor(
 
     suspend fun fetchGuestbook(typeFilter: String = ""): List<GuestbookPost> {
         val token = captureAccount()
+        val isMine = typeFilter == MY_ACCOUNT_FILTER
         val body = buildJsonObject {
-            put("scon", "public")
-            put("type", typeFilter)
+            put("scon", if (isMine) "myaccount" else "public")
+            if (!isMine) put("type", typeFilter)
         }.toString()
         val env = postForAccount(token, "/api/guestbook/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载意见通留言失败" })
         val list = LogisticsParser.parseGuestbookList(env.data)
         if (typeFilter.isBlank()) updateCache(token) { it.copy(guestbook = list) }
         return list
+    }
+
+    suspend fun deleteGuestbookPost(id: String): String {
+        val token = captureAccount()
+        val body = buildJsonObject { put("id", id.trim()) }.toString()
+        val env = postForAccount(token, "/api/guestbook/delete", body)
+        if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "删除留言失败" })
+        return env.message.ifBlank { "已删除留言" }
     }
 
     suspend fun fetchGuestbookDetail(gid: String): GuestbookPost? {
@@ -274,17 +283,28 @@ class LogisticsRepository @Inject constructor(
 
     suspend fun fetchLostFound(typeId: String): List<LostFoundItem> {
         val token = captureAccount()
+        val isMine = typeId == MY_ACCOUNT_FILTER
         val body = buildJsonObject {
-            put("scon", "public")
-            put("type", typeId)
+            put("scon", if (isMine) "myaccount" else "public")
+            if (!isMine) put("type", typeId)
         }.toString()
         val env = postForAccount(token, "/api/lost/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载失物招领失败" })
-        val list = LogisticsParser.parseLostFound(env.data, typeId)
-        updateCache(token) { cur ->
-            if (typeId == "2") cur.copy(lostFoundLost = list) else cur.copy(lostFoundFound = list)
+        val list = LogisticsParser.parseLostFound(env.data, if (isMine) "1" else typeId)
+        if (!isMine) {
+            updateCache(token) { cur ->
+                if (typeId == "2") cur.copy(lostFoundLost = list) else cur.copy(lostFoundFound = list)
+            }
         }
         return list
+    }
+
+    suspend fun deleteLostFound(id: String): String {
+        val token = captureAccount()
+        val body = buildJsonObject { put("id", id.trim()) }.toString()
+        val env = postForAccount(token, "/api/lost/del", body)
+        if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "删除失物招领失败" })
+        return env.message.ifBlank { "已删除信息" }
     }
 
     suspend fun createLostFound(
@@ -313,16 +333,33 @@ class LogisticsRepository @Inject constructor(
 
     suspend fun fetchSecondHand(commType: String = ""): List<SecondHandItem> {
         val token = captureAccount()
+        val isMine = commType == MY_ACCOUNT_FILTER
         val body = buildJsonObject {
-            put("scon", "public")
-            put("comm_type", commType)
-            put("sort", "asc")
+            put("scon", if (isMine) "myaccount" else "public")
+            put("comm_type", if (isMine) "" else commType)
+            if (!isMine) put("sort", "asc")
         }.toString()
         val env = postForAccount(token, "/api/oldtrading/get", body)
         if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "加载二手市场失败" })
         val list = LogisticsParser.parseSecondHandList(env.data)
         if (commType.isBlank()) updateCache(token) { it.copy(secondHand = list) }
         return list
+    }
+
+    suspend fun deleteSecondHandItem(id: String): String {
+        val token = captureAccount()
+        val body = buildJsonObject { put("id", id.trim()) }.toString()
+        val env = postForAccount(token, "/api/oldtrading/delete", body)
+        if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "删除二手宝贝失败" })
+        return env.message.ifBlank { "已删除宝贝" }
+    }
+
+    suspend fun deleteSecondHandComment(msgId: String): String {
+        val token = captureAccount()
+        val body = buildJsonObject { put("msgid", msgId.trim()) }.toString()
+        val env = postForAccount(token, "/api/oldtrading/leavemsg/delete", body)
+        if (!env.isSuccess) throw AppError.Server(env.httpCode, env.message.ifBlank { "删除留言失败" })
+        return env.message.ifBlank { "留言已删除" }
     }
 
     suspend fun fetchSecondHandComments(tradId: String): List<SecondHandComment> {
@@ -397,6 +434,7 @@ class LogisticsRepository @Inject constructor(
     companion object {
         // 与旧版 casSessionVersion 缓存命名空间隔离，避免升级后同值代次误命中旧账号快照。
         const val CACHE_KEY = "bx_logistics_cache_v2"
+        const val MY_ACCOUNT_FILTER = "__mine__"
         private const val UNBOUND_EPOCH = -1L
     }
 }

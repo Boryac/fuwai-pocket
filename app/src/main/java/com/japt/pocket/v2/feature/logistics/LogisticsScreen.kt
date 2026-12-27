@@ -67,6 +67,7 @@ import com.japt.pocket.v2.core.designsystem.SkeletonListItems
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.data.logistics.GuestbookPost
+import com.japt.pocket.v2.data.logistics.LogisticsRepository
 import com.japt.pocket.v2.data.logistics.LostFoundItem
 import com.japt.pocket.v2.data.logistics.RepairOrder
 import com.japt.pocket.v2.data.logistics.SecondHandItem
@@ -74,7 +75,17 @@ import com.japt.pocket.v2.data.logistics.TradingCategory
 import com.japt.pocket.v2.domain.auth.AuthKind
 
 private val LOGISTICS_TABS = listOf("智能报修", "意见通", "失物招领", "二手市场")
-private val GUESTBOOK_FILTERS = listOf("" to "全部", "留言" to "留言", "投诉" to "投诉", "建议" to "建议", "求助" to "求助")
+private val GUESTBOOK_FILTERS = listOf(
+    "" to "全部",
+    LogisticsRepository.MY_ACCOUNT_FILTER to "我的",
+    "留言" to "留言",
+    "投诉" to "投诉",
+    "建议" to "建议",
+    "求助" to "求助",
+)
+
+private fun isOwnLogisticsAuthor(author: String, profileName: String): Boolean =
+    profileName.isNotBlank() && author.trim().equals(profileName.trim(), ignoreCase = true)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +106,9 @@ fun LogisticsScreen(
     var cancelOrderTarget by remember { mutableStateOf<RepairOrder?>(null) }
     var rateOrderTarget by remember { mutableStateOf<RepairOrder?>(null) }
     var noteOrderTarget by remember { mutableStateOf<RepairOrder?>(null) }
+    var deleteGuestbookTarget by remember { mutableStateOf<GuestbookPost?>(null) }
+    var deleteLostTarget by remember { mutableStateOf<LostFoundItem?>(null) }
+    var deleteTradingTarget by remember { mutableStateOf<SecondHandItem?>(null) }
 
     LaunchedEffect(selectedTab) {
         viewModel.onTabSelected(selectedTab)
@@ -183,17 +197,20 @@ fun LogisticsScreen(
                             state = state,
                             onFilterSelect = viewModel::selectGuestbookFilter,
                             onPostClick = viewModel::openGuestbookDetail,
+                            onDeleteClick = { deleteGuestbookTarget = it },
                             onCreateClick = { showCreateGuestbook = true },
                         )
                         2 -> LostFoundTab(
                             state = state,
                             onTypeSelect = viewModel::selectLostType,
+                            onDeleteClick = { deleteLostTarget = it },
                             onCreateClick = { showCreateLost = true },
                         )
                         else -> SecondHandTab(
                             state = state,
                             onCategorySelect = viewModel::selectTradingCategory,
                             onItemClick = viewModel::openTradingDetail,
+                            onDeleteClick = { deleteTradingTarget = it },
                             onCreateClick = { showCreateTrading = true },
                         )
                     }
@@ -253,23 +270,97 @@ fun LogisticsScreen(
     }
 
     state.selectedGuestbook?.let { post ->
+        val profileName = state.profile?.username.orEmpty()
+        val canDeletePost = state.guestbookFilter == LogisticsRepository.MY_ACCOUNT_FILTER ||
+            isOwnLogisticsAuthor(post.uname, profileName)
         GuestbookDetailSheet(
             post = post,
             loading = state.detailLoading,
             submitting = state.submitting,
+            canDeletePost = canDeletePost,
+            currentUserName = profileName,
             onReply = { msg, clear -> viewModel.replyGuestbook(post.id, msg, clear) },
+            onDeletePost = { viewModel.deleteGuestbookPost(post.id) },
+            onDeleteReply = { replyId -> viewModel.deleteGuestbookReply(post.id, replyId) },
             onDismiss = viewModel::closeGuestbookDetail,
         )
     }
 
     state.selectedTrading?.let { item ->
+        val canDeleteItem = state.tradingCategory == LogisticsRepository.MY_ACCOUNT_FILTER
         SecondHandDetailSheet(
             item = item,
             comments = state.tradingComments,
             loading = state.detailLoading,
             submitting = state.submitting,
+            canDeleteItem = canDeleteItem,
             onComment = { msg, clear -> viewModel.commentSecondHand(item.id, msg, clear) },
+            onDeleteItem = { viewModel.deleteSecondHandItem(item.id) },
+            onDeleteComment = { msgId -> viewModel.deleteSecondHandComment(item.id, msgId) },
             onDismiss = viewModel::closeTradingDetail,
+        )
+    }
+
+    deleteGuestbookTarget?.let { post ->
+        AlertDialog(
+            onDismissRequest = { deleteGuestbookTarget = null },
+            title = { Text("确认删除这条留言？") },
+            text = { Text("删除后该留言及其回复将无法恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !state.submitting,
+                    onClick = {
+                        val id = post.id
+                        deleteGuestbookTarget = null
+                        viewModel.deleteGuestbookPost(id)
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteGuestbookTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteLostTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteLostTarget = null },
+            title = { Text("确认删除这条失物招领？") },
+            text = { Text("删除后将从列表移除，无法恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !state.submitting,
+                    onClick = {
+                        val id = item.id
+                        deleteLostTarget = null
+                        viewModel.deleteLostFound(id)
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteLostTarget = null }) { Text("取消") }
+            },
+        )
+    }
+
+    deleteTradingTarget?.let { item ->
+        AlertDialog(
+            onDismissRequest = { deleteTradingTarget = null },
+            title = { Text("确认删除这条闲置信息？") },
+            text = { Text("删除后将从二手市场下架，无法恢复。") },
+            confirmButton = {
+                Button(
+                    enabled = !state.submitting,
+                    onClick = {
+                        val id = item.id
+                        deleteTradingTarget = null
+                        viewModel.deleteSecondHandItem(id)
+                    },
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTradingTarget = null }) { Text("取消") }
+            },
         )
     }
 
@@ -550,8 +641,10 @@ private fun GuestbookTab(
     state: LogisticsUiState,
     onFilterSelect: (String) -> Unit,
     onPostClick: (GuestbookPost) -> Unit,
+    onDeleteClick: (GuestbookPost) -> Unit,
     onCreateClick: () -> Unit,
 ) {
+    val profileName = state.profile?.username.orEmpty()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -581,7 +674,7 @@ private fun GuestbookTab(
             item(key = "gb_empty") {
                 EmptyStateCard(
                     icon = AppIcons.Forum,
-                    title = "暂无留言内容",
+                    title = if (state.guestbookFilter == LogisticsRepository.MY_ACCOUNT_FILTER) "你还没有发表过留言" else "暂无留言内容",
                     message = "对食堂、宿管、校园设施有建议或求助？欢迎随时发声。",
                     actionLabel = "发表留言",
                     onAction = onCreateClick,
@@ -589,6 +682,8 @@ private fun GuestbookTab(
             }
         } else {
             items(state.guestbook, key = { it.id }) { post ->
+                val canDelete = state.guestbookFilter == LogisticsRepository.MY_ACCOUNT_FILTER ||
+                    isOwnLogisticsAuthor(post.uname, profileName)
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onPostClick(post) },
@@ -626,7 +721,8 @@ private fun GuestbookTab(
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = listOf(post.uname, post.school).filter { it.isNotBlank() }.joinToString(" · "),
@@ -636,12 +732,23 @@ private fun GuestbookTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = post.timeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (canDelete) {
+                            HyperInlineAction(
+                                onClick = { onDeleteClick(post) },
+                                enabled = !state.submitting,
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                textStyle = MaterialTheme.typography.labelSmall,
+                            ) {
+                                Text("删除", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
@@ -653,6 +760,7 @@ private fun GuestbookTab(
 private fun LostFoundTab(
     state: LogisticsUiState,
     onTypeSelect: (String) -> Unit,
+    onDeleteClick: (LostFoundItem) -> Unit,
     onCreateClick: () -> Unit,
 ) {
     LazyColumn(
@@ -675,6 +783,11 @@ private fun LostFoundTab(
                     onClick = { onTypeSelect("2") },
                     label = { Text("寻物启事", maxLines = 1, softWrap = false) },
                 )
+                FilterChip(
+                    selected = state.lostTypeId == LogisticsRepository.MY_ACCOUNT_FILTER,
+                    onClick = { onTypeSelect(LogisticsRepository.MY_ACCOUNT_FILTER) },
+                    label = { Text("我的", maxLines = 1, softWrap = false) },
+                )
             }
         }
         if (state.error != null && state.lostFoundItems.isEmpty()) {
@@ -685,7 +798,11 @@ private fun LostFoundTab(
             item(key = "lost_empty") {
                 EmptyStateCard(
                     icon = AppIcons.FindLost,
-                    title = if (state.lostTypeId == "2") "暂无寻物启事" else "暂无招领启事",
+                    title = when (state.lostTypeId) {
+                        "2" -> "暂无寻物启事"
+                        LogisticsRepository.MY_ACCOUNT_FILTER -> "你还没有发布失物招领"
+                        else -> "暂无招领启事"
+                    },
                     message = "丢失或拾获校园卡、耳机、水杯等物品，可在此发布信息。",
                     actionLabel = "立即发布",
                     onAction = onCreateClick,
@@ -693,6 +810,7 @@ private fun LostFoundTab(
             }
         } else {
             items(state.lostFoundItems, key = { it.id }) { item ->
+                val canDelete = state.lostTypeId == LogisticsRepository.MY_ACCOUNT_FILTER && item.id.isNotBlank()
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -725,13 +843,34 @@ private fun LostFoundTab(
                     val contact = listOf(item.linkman, item.tel, item.address)
                         .filter { it.isNotBlank() }
                         .joinToString(" · ")
-                    if (contact.isNotBlank()) {
+                    if (contact.isNotBlank() || canDelete) {
                         Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = contact,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = contact,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (canDelete) {
+                                HyperInlineAction(
+                                    onClick = { onDeleteClick(item) },
+                                    enabled = !state.submitting,
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                    textStyle = MaterialTheme.typography.labelSmall,
+                                ) {
+                                    Text("删除", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -744,6 +883,7 @@ private fun SecondHandTab(
     state: LogisticsUiState,
     onCategorySelect: (String) -> Unit,
     onItemClick: (SecondHandItem) -> Unit,
+    onDeleteClick: (SecondHandItem) -> Unit,
     onCreateClick: () -> Unit,
 ) {
     LazyColumn(
@@ -758,7 +898,17 @@ private fun SecondHandTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TradingCategory.entries.forEach { cat ->
+                FilterChip(
+                    selected = state.tradingCategory == TradingCategory.ALL.code,
+                    onClick = { onCategorySelect(TradingCategory.ALL.code) },
+                    label = { Text(TradingCategory.ALL.label) },
+                )
+                FilterChip(
+                    selected = state.tradingCategory == LogisticsRepository.MY_ACCOUNT_FILTER,
+                    onClick = { onCategorySelect(LogisticsRepository.MY_ACCOUNT_FILTER) },
+                    label = { Text("我的") },
+                )
+                TradingCategory.publishable.forEach { cat ->
                     FilterChip(
                         selected = state.tradingCategory == cat.code,
                         onClick = { onCategorySelect(cat.code) },
@@ -775,7 +925,7 @@ private fun SecondHandTab(
             item(key = "trade_empty") {
                 EmptyStateCard(
                     icon = AppIcons.Storefront,
-                    title = "当前分类暂无闲置宝贝",
+                    title = if (state.tradingCategory == LogisticsRepository.MY_ACCOUNT_FILTER) "你还没有发布闲置宝贝" else "当前分类暂无闲置宝贝",
                     message = "毕业出书、出闲置数码或代步车，可点击右上角免费发布。",
                     actionLabel = "发布闲置",
                     onAction = onCreateClick,
@@ -783,6 +933,7 @@ private fun SecondHandTab(
             }
         } else {
             items(state.secondHand, key = { it.id }) { item ->
+                val canDelete = state.tradingCategory == LogisticsRepository.MY_ACCOUNT_FILTER && item.id.isNotBlank()
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
                     onClick = { onItemClick(item) },
@@ -829,7 +980,8 @@ private fun SecondHandTab(
                     Spacer(Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = listOf(item.linkman, item.tradingWay, item.school)
@@ -841,12 +993,23 @@ private fun SecondHandTab(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = "浏览 ${item.hits} · 留言 ${item.reviewCount}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (canDelete) {
+                            HyperInlineAction(
+                                onClick = { onDeleteClick(item) },
+                                enabled = !state.submitting,
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 3.dp),
+                                textStyle = MaterialTheme.typography.labelSmall,
+                            ) {
+                                Text("删除", maxLines = 1, softWrap = false)
+                            }
+                        }
                     }
                 }
             }
