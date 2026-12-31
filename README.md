@@ -163,7 +163,6 @@ app/src/main/java/com/japt/pocket/v2/
 - **小依洗衣协议参考**：[Yun1uo-07/Mju-tool](https://github.com/Yun1uo-07/Mju-tool)（MIT）
 - **液态玻璃组件**：[NEORUAA/Glasmio](https://github.com/NEORUAA/Glasmio)（Apache-2.0）
 - **核心开源组件**：[Kotlin](https://github.com/JetBrains/kotlin)、[Android Jetpack](https://developer.android.com/jetpack)、[Dagger Hilt](https://github.com/google/dagger)、[OkHttp](https://github.com/square/okhttp)、[MaterialKolor](https://github.com/jordond/MaterialKolor)、[ZXing](https://github.com/zxing/zxing)
-- **其他协议参考**：[Andtun02/school-charge-open](https://github.com/Andtun02/school-charge-open)、[zuwei522/perfect-campus_electricity-alert](https://github.com/zuwei522/perfect-campus_electricity-alert)、[yehu-imei/linyu](https://github.com/yehu-imei/linyu)、[jasonmumiao/EndlessPower](https://github.com/jasonmumiao/EndlessPower)、[Lumorian/chelaile-open](https://github.com/Lumorian/chelaile-open)
 
 外部服务、商标、数据及资源的使用条件与本仓库代码许可证相互独立。  
 **License**: MIT License · Copyright (c) 2026 xyg-xjzzqy & FUIST Pocket contributors.
