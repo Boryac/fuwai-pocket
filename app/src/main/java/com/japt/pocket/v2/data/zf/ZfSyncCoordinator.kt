@@ -5,6 +5,9 @@ import com.japt.pocket.v2.data.auth.AuthAccountInfo
 import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.db.ScheduleDao
+import com.japt.pocket.v2.data.db.toEntity
+import com.japt.pocket.v2.core.time.CampusTime
+import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Course
@@ -153,12 +156,11 @@ class ZfSyncCoordinator @Inject constructor(
         val target = ZfSyncPolicy.resolveTarget(
             liveTerm = liveTerm,
             active = active,
-            fallbackYear = ZfGradeParser.currentAcademicYear(LocalDate.now()),
+            fallbackYear = ZfGradeParser.currentAcademicYear(CampusTime.today()),
         )
 
         // 2. 网络阶段：校历、课表、学籍全部先拉取并校验；这一步任何失败都不会触碰 Room 或缓存。
-        val calendar = capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
-            ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+        val calendar = capture { fetchCalendarForTarget(target) }.getOrNull()
         val rawKb = zfClient.fetchKb(target.xnm, target.xqm)
         val parsedKb = ZfScheduleParser.parseChecked(rawKb)
         val entries = when (parsedKb) {
@@ -167,8 +169,9 @@ class ZfSyncCoordinator @Inject constructor(
         }
 
         // 3. 从课表响应 xsxx 提取学生元数据，并按需补全 N100801 学院/学籍状态
-        val kbProfile = ZfAcademicParser.parseStudentProfileFromKbJson(rawKb)
+        val kbProfile = ZfAcademicParser.parseStudentProfileFromKbJson(rawKb)?.also(scope::requireMatchingProfile)
         val cachedProfile = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
+            ?.takeIf(scope::profileMatches)
         var mergedProfile = when {
             kbProfile != null && cachedProfile != null -> kbProfile.mergeWith(cachedProfile)
             kbProfile != null -> kbProfile
@@ -177,6 +180,7 @@ class ZfSyncCoordinator @Inject constructor(
         if (forceProfileRefresh || mergedProfile == null || mergedProfile.college.isBlank()) {
             val detailProfile = capture { zfClient.fetchStudentProfile() }.getOrNull()
             if (detailProfile != null) {
+                scope.requireMatchingProfile(detailProfile)
                 mergedProfile = if (mergedProfile != null) {
                     detailProfile.mergeWith(mergedProfile)
                 } else {
@@ -198,8 +202,11 @@ class ZfSyncCoordinator @Inject constructor(
                 active = currentActive,
                 target = target,
                 calendar = calendar,
-                today = LocalDate.now(),
+                today = CampusTime.today(),
             )
+            if (entries.isNotEmpty() && plan.isNew && calendar == null) {
+                throw AppError.Parse("学校本学期校历尚未确认；请先确认学期日期，原课表未修改。")
+            }
             // 真实空课表时不要凭空创建一个没有课程的新学期；已有目标学期仍可用校历校准周数/日期。
             targetSemester = if (plan.isNew && entries.isEmpty()) {
                 plan.semester
@@ -219,6 +226,19 @@ class ZfSyncCoordinator @Inject constructor(
                 )
             } else {
                 0
+            }
+            if (savedCount > 0 && targetSemester.id != currentActive.id && targetSemester.weekStartDay == 7 &&
+                currentActive.name == targetSemester.name && currentActive.term == targetSemester.term &&
+                currentActive.copy(id = 0L) == ScheduleDefaults.defaultSemester(CampusTime.today())) {
+                scope.requireCurrent()
+                if (scheduleDao.activateOfficialIfPristineBootstrap(
+                        expected = currentActive.toEntity(),
+                        official = targetSemester.toEntity(),
+                        defaultTimeTable = ScheduleDefaults.defaultTimeTable().toEntity(),
+                    )
+                ) {
+                    targetSemester = targetSemester.copy(isActive = true)
+                }
             }
             scope.requireCurrent()
 
@@ -250,20 +270,31 @@ class ZfSyncCoordinator @Inject constructor(
     /** 供首页后台无感预同步：仅在已连教务且尚无本地课表或校历时自动执行。 */
     suspend fun autoSyncIfEmpty() {
         val scope = currentScope() ?: return
-        val owned = cacheStore.zfScheduleOwner() == scope.owner
-        scope.requireCurrent()
-        // 只有“当前账号明确拥有的 ZF 课程”才算已有课表；旧版无 owner 的残留、其他 owner 的数据、
-        // 手工课程以及旧全局缓存 key 都不能让自动同步跳过。
-        val hasCourses = owned && scheduleDao.countCoursesBySource(Course.SOURCE_ZF) > 0
-        val hasCalendar = owned && cacheStore.get(scope.cacheKey(KEY_CALENDAR), ZfCalendarInfo.serializer()) != null
-        val hasProfile = owned && cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer()) != null
-        if (hasCourses && hasCalendar && hasProfile) return
         try {
-            if (!hasCourses) {
-                syncScheduleAndCalendar(forceProfileRefresh = !hasProfile)
-            } else {
-                refreshAcademicOnly()
+            val live = zfClient.fetchActiveTerm()
+            scope.requireCurrent()
+            if (!ZfSyncPolicy.isRecognizableLiveTerm(live)) return
+            val active = scheduleRepository.ensureBootstrap()
+            val target = ZfSyncPolicy.resolveTarget(live, active, ZfGradeParser.currentAcademicYear())
+            scope.requireCurrent()
+            val owned = cacheStore.zfScheduleOwner() == scope.owner
+            val candidates = scheduleRepository.semesters.firstOrNull().orEmpty() + active
+            val cachedCalendar = cacheStore.get(scope.cacheKey(KEY_CALENDAR), ZfCalendarInfo.serializer())?.value
+                ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+            val expectedAnchor = ZfAcademicParser.resolveFuistCalendar(target.xnm, target.xqm, cachedCalendar)?.weekStartDay
+                ?: candidates.firstOrNull { it.name == target.name && it.term == target.term && it.weekStartDay == 7 }?.weekStartDay ?: 1
+            val semester = candidates.firstOrNull {
+                it.name == target.name && it.term == target.term && it.id > 0 && it.weekStartDay == expectedAnchor
             }
+            val hasCourses = owned && semester != null &&
+                scheduleRepository.observeCourses(semester.id).firstOrNull().orEmpty().any { it.source == Course.SOURCE_ZF }
+            val hasCalendar = owned && cachedCalendar != null && cachedCalendar.weekStartDay == expectedAnchor
+            val hasProfile = owned && cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
+                ?.let(scope::profileMatches) == true
+            scope.requireCurrent()
+            if (hasCourses && hasCalendar && hasProfile) return
+            if (!hasCourses) syncScheduleAndCalendar(forceProfileRefresh = !hasProfile)
+            else refreshAcademicOnly()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -271,8 +302,43 @@ class ZfSyncCoordinator @Inject constructor(
         }
     }
 
+    private suspend fun fetchCalendarForTarget(target: ZfSyncTarget): ZfCalendarInfo? {
+        val protectedResult = capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }
+        val live = protectedResult.getOrNull()?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+        return ZfAcademicParser.resolveFuistCalendar(target.xnm, target.xqm, live)
+            ?: protectedResult.getOrThrow()?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
+    }
+
+    /** Fetch the authenticated student's official current-term exam table, fenced to that session. */
+    internal suspend fun <T> withCurrentExamSchedule(
+        consume: suspend (String, String, String, List<ZfExamItem>, () -> Unit) -> T,
+    ): T = syncMutex.withLock {
+        val scope = currentScope() ?: throw AppError.ReLoginRequired("请先登录正方教务，再同步考试安排。")
+        scope.requireCurrent()
+        val term = zfClient.fetchExamActiveTerm()
+        scope.requireCurrent()
+        if (term == null || !ZfSyncPolicy.isRecognizableLiveTerm(term)) {
+            throw AppError.Parse("无法识别正方考试页明确选中的学年学期，未替换已同步的考试安排。")
+        }
+        val (liveYear, liveSemester) = term
+        val year = liveYear.trim().substringBefore('-')
+        val semester = requireNotNull(ZfGradeParser.normalizeXqm(liveSemester))
+        val payload = zfClient.fetchExams(year, semester)
+        scope.requireCurrent()
+        val exams = when (val result = ZfExamParser.parseChecked(payload)) {
+            is ZfRowsResult.Data -> result.value
+            is ZfRowsResult.Failure -> throw AppError.Parse(result.message)
+        }
+        if (exams.any { (it.xnm.isNotBlank() && it.xnm != year) || (it.xqm.isNotBlank() && it.xqm != semester) }) {
+            throw AppError.Parse("正方返回的考试学期与当前学期不一致，未替换已同步的考试安排。")
+        }
+        consume(scope.owner, year, semester, exams, scope::requireCurrent).also { scope.requireCurrent() }
+    }
+
     /** 刷新官方校历、本学期选课清单（N255010）、个人学籍档案（N100801）以及预警与评教状态（N105505/N401605）。 */
-    suspend fun refreshAcademicOnly(): Pair<ZfCalendarInfo?, ZfStudentProfile?> = syncMutex.withLock {
+    suspend fun refreshAcademicOnly(
+        onModuleFailures: ((Map<String, Throwable>) -> Unit)? = null,
+    ): Pair<ZfCalendarInfo?, ZfStudentProfile?> = syncMutex.withLock {
         val scope = currentScope() ?: throw accountChanged()
         scope.requireCurrent()
         val active = scheduleRepository.ensureBootstrap()
@@ -283,11 +349,18 @@ class ZfSyncCoordinator @Inject constructor(
         if (!ZfSyncPolicy.isRecognizableLiveTerm(activeTerm)) {
             throw AppError.Parse("教务当前学期格式无法识别，已保留原有校历、选课与学业状态，请稍后重试。")
         }
-        val target = ZfSyncPolicy.resolveTarget(activeTerm, active, ZfGradeParser.currentAcademicYear(LocalDate.now()))
-        val cached = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value
-        val cal = capture { zfClient.fetchOfficialCalendar(target.xnm, target.xqm) }.getOrNull()
-            ?.takeIf { ZfSyncPolicy.calendarMatchesTarget(it, target) }
-        val detail = capture { zfClient.fetchStudentProfile() }.getOrNull()
+        val target = ZfSyncPolicy.resolveTarget(activeTerm, active, ZfGradeParser.currentAcademicYear(CampusTime.today()))
+        val cached = cacheStore.get(scope.cacheKey(KEY_PROFILE), ZfStudentProfile.serializer())?.value?.takeIf(scope::profileMatches)
+        val calRes = capture {
+            fetchCalendarForTarget(target)
+                ?: throw AppError.Parse("尚未取得可核实的本学期官方校历")
+        }
+        val cal = calRes.getOrNull()
+        val detailRes = capture {
+            zfClient.fetchStudentProfile()?.takeIf { it.hasAcademicInfo }
+                ?: throw AppError.Parse("暂未取得学校学籍档案。")
+        }
+        val detail = detailRes.getOrNull()?.also(scope::requireMatchingProfile)
         val merged = when {
             detail != null && cached != null -> detail.mergeWith(cached)
             detail != null -> detail
@@ -311,7 +384,7 @@ class ZfSyncCoordinator @Inject constructor(
                     active = currentActive,
                     target = target,
                     calendar = cal,
-                    today = LocalDate.now(),
+                    today = CampusTime.today(),
                 )
                 if (plan.isNew || plan.changed) {
                     scheduleRepository.saveImportedSemester(plan.semester)
@@ -363,11 +436,16 @@ class ZfSyncCoordinator @Inject constructor(
 
         // 选课/评教/预警任一失败（含会话失效/业务失败/非法响应）都在其它成功项提交后向上抛出，
         // 界面显示错误；失败项保留旧缓存且对应 checked 标志为 false，绝不当作“无数据/0 条”。
-        listOfNotNull(
-            enrolledRes.exceptionOrNull(),
-            evalRes.exceptionOrNull(),
-            warnRes.exceptionOrNull(),
-        ).firstOrNull()?.let { throw it }
+        val failures = listOf(
+            "calendar" to calRes.exceptionOrNull(),
+            "profile" to detailRes.exceptionOrNull(),
+            "enrolled" to enrolledRes.exceptionOrNull(),
+            "evaluation" to evalRes.exceptionOrNull(),
+            "warnings" to warnRes.exceptionOrNull(),
+        ).mapNotNull { (key, failure) -> failure?.let { key to it } }.toMap()
+        if (onModuleFailures != null) onModuleFailures(failures)
+        else listOfNotNull(enrolledRes.exceptionOrNull(), evalRes.exceptionOrNull(), warnRes.exceptionOrNull())
+            .firstOrNull()?.let { throw it }
         scope.requireCurrent()
         cal to merged
     }
@@ -398,6 +476,18 @@ class ZfSyncCoordinator @Inject constructor(
         private val zfAccountEpoch: Long,
     ) {
         fun cacheKey(baseKey: String): String = ownerScopedKey(baseKey, owner)
+
+        fun profileMatches(profile: ZfStudentProfile): Boolean {
+            val explicitId = profile.studentId.trim()
+            if (explicitId.isBlank()) return true
+            val namedAccount = authSession.accountInfo.value.zfAccountHint?.trim().orEmpty()
+            return namedAccount.isBlank() || namedAccount.equals(explicitId, ignoreCase = true)
+        }
+
+        fun requireMatchingProfile(profile: ZfStudentProfile) {
+            requireCurrent()
+            if (!profileMatches(profile)) throw AppError.Parse("学校返回的学籍身份与当前教务账号不一致，原数据未更新。")
+        }
 
         fun requireCurrent() {
             val info = authSession.accountInfo.value

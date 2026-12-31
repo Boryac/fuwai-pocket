@@ -124,11 +124,12 @@ object ExamReminderPlanner {
  * 倒计时仓库到 AlarmManager 考试闹钟的解耦端口，由 widgets 层实现并在 di 层装配。
  */
 interface ExamReminderSyncPort {
-    fun reschedule(targets: List<ExamReminderTarget>)
+    fun currentGeneration(): Long = 0L
+    fun reschedule(targets: List<ExamReminderTarget>, expectedGeneration: Long)
 
     companion object {
         val NoOp: ExamReminderSyncPort = object : ExamReminderSyncPort {
-            override fun reschedule(targets: List<ExamReminderTarget>) = Unit
+            override fun reschedule(targets: List<ExamReminderTarget>, expectedGeneration: Long) = Unit
         }
     }
 }

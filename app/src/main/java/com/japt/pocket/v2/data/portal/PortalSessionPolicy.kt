@@ -108,6 +108,7 @@ internal object PortalOverviewPolicy {
         succeededCount: Int,
         totalCount: Int,
         persisted: Boolean,
+        failureCategories: Map<String, com.japt.pocket.v2.core.error.SyncFailureCategory> = emptyMap(),
     ): PortalRefreshReport {
         // 全部来源明确成功即为新鲜结果；服务端返回的真实空数据同样应覆盖旧缓存并刷新时间。
         val freshComplete = shouldPersist(failures, succeededCount, totalCount, requiresLogin)
@@ -119,6 +120,7 @@ internal object PortalOverviewPolicy {
             succeededCount = succeededCount,
             totalCount = totalCount,
             persisted = persisted && freshComplete,
+            failureCategories = failureCategories,
         )
     }
 }

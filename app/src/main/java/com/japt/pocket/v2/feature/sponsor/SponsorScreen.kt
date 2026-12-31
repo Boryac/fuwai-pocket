@@ -204,7 +204,7 @@ private fun SponsorContent(modifier: Modifier = Modifier) {
     ) {
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "一点点支持，让吉通变得更好",
+            text = "一点点支持，让福外口袋变得更好",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onBackground,

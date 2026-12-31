@@ -4,6 +4,7 @@ import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
 import android.content.Context
+import com.japt.pocket.v2.core.config.SchoolConfig
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.japt.pocket.v2.R
@@ -11,8 +12,8 @@ import com.japt.pocket.v2.core.json.AppJson
 import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
-import com.japt.pocket.v2.data.countdown.CountdownCategory
 import com.japt.pocket.v2.data.countdown.CountdownRepository
+import com.japt.pocket.v2.data.countdown.examReminderTargetOrNull
 import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.message.MessageCenterRepository
 import com.japt.pocket.v2.data.notification.ApprovalAffairSnapshot
@@ -24,7 +25,6 @@ import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.notification.BackgroundPollSummary
 import com.japt.pocket.v2.data.notification.CampusNotificationDispatcher
 import com.japt.pocket.v2.data.notification.CapsuleScenario
-import com.japt.pocket.v2.data.notification.ExamReminderTarget
 import com.japt.pocket.v2.data.notification.StatusBarCapsuleSpec
 import com.japt.pocket.v2.data.notification.WaitingParcelSnapshot
 import com.japt.pocket.v2.data.portal.AffairTab
@@ -37,6 +37,8 @@ import com.japt.pocket.v2.data.prefs.NotificationPrefsStore
 import com.japt.pocket.v2.data.prefs.NotificationQuietPolicy
 import com.japt.pocket.v2.data.prefs.SyncRefreshStrategy
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
+import com.japt.pocket.v2.data.widget.WidgetSessionState
+import com.japt.pocket.v2.data.widget.freshItems
 import com.japt.pocket.v2.data.widget.WidgetSnapshotStore
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -196,12 +198,19 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         val todayKey = nowZoned.toLocalDate().toString()
 
         // 每次巡检顺便校准一次本地考试精确闹钟，避免系统重启或手工修改后丢失。
-        runCatching {
-            val snap = countdownRepository.currentSnapshot()
-            val examTargets = snap.items
-                .filter { it.category == CountdownCategory.EXAM || it.category == CountdownCategory.CERT }
-                .map { ExamReminderTarget(it.id, it.title, it.date, it.time, it.location) }
-            ExamReminderScheduler(context).reschedule(examTargets)
+        val examGeneration = widgetSnapshotStore.currentGeneration()
+        try {
+            val snap = countdownRepository.currentSnapshotForWidget()
+            val examTargets = snap.items.mapNotNull { it.examReminderTargetOrNull() }
+            WidgetSessionState.withLock {
+                if (widgetSnapshotStore.currentGeneration() == examGeneration) {
+                    ExamReminderScheduler(context).reschedule(examTargets, expectedGeneration = examGeneration)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            // Retain the current alarms on transient cache/platform errors.
         }
 
         if (!manualTrigger) {
@@ -228,7 +237,7 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         val checkedLabels = mutableListOf<String>()
 
         // 1. 宿舍低电量预警
-        if (uiPrefs.campusCardModuleEnabled && notifPrefs.campusAlertEnabled) {
+        if (SchoolConfig.wanxiaoElecConfigured && uiPrefs.campusCardModuleEnabled && notifPrefs.campusAlertEnabled) {
             val existingElec = runCatching { electricityRepository.observeSnapshot().first() }.getOrNull()
             if (existingElec?.config?.isConfigured == true) {
                 checkedLabels += "电费"
@@ -271,7 +280,7 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         }
 
         // 2. 审批进度与校园待办变更
-        if (notifPrefs.approvalEnabled && authSession.isConnected(AuthKind.CAS)) {
+        if (SchoolConfig.PORTAL_BASE.isNotBlank() && notifPrefs.approvalEnabled && authSession.isConnected(AuthKind.CAS)) {
             checkedLabels += "审批待办"
             val msgOutcome = try {
                 messageCenterRepository.refresh()
@@ -323,26 +332,28 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
         // 3. 新快递取件码差分
         if (uiPrefs.parcelModuleEnabled && notifPrefs.parcelEnabled) {
             checkedLabels += "快递"
-            val parcelSnap = runCatching { widgetSnapshotStore.readParcels() }.getOrNull()
-            if (parcelSnap != null) {
-                val waiting = parcelSnap.items
-                    .filter { !it.inTransit }
-                    .map {
-                        WaitingParcelSnapshot(
-                            platformLabel = it.platformLabel,
-                            station = it.station,
-                            pickupCode = it.pickupCode.orEmpty(),
-                        )
+            WidgetSessionState.withLock {
+                val parcelSnap = runCatching { widgetSnapshotStore.readParcels() }.getOrNull()
+                if (parcelSnap != null) {
+                    val waiting = parcelSnap.freshItems(System.currentTimeMillis())
+                        .filter { !it.inTransit }
+                        .map {
+                            WaitingParcelSnapshot(
+                                platformLabel = it.platformLabel,
+                                station = it.station,
+                                pickupCode = it.pickupCode.orEmpty(),
+                            )
+                        }
+                    val decision = synchronized(stateLock) {
+                        val st = readAlertStateLocked()
+                        val d = BackgroundAlertDiffEngine.evaluateParcelDiff(waiting, st)
+                        saveAlertStateLocked(d.nextState)
+                        d
                     }
-                val decision = synchronized(stateLock) {
-                    val st = readAlertStateLocked()
-                    val d = BackgroundAlertDiffEngine.evaluateParcelDiff(waiting, st)
-                    saveAlertStateLocked(d.nextState)
-                    d
-                }
-                decision.notification?.let { alert ->
-                    if (!inQuietHours && dispatchParcelNotification(waiting, alert.title, alert.body)) {
-                        sent++
+                    decision.notification?.let { alert ->
+                        if (!inQuietHours && dispatchParcelNotification(waiting, alert.title, alert.body)) {
+                            sent++
+                        }
                     }
                 }
             }
@@ -390,6 +401,9 @@ class AndroidBackgroundPollCoordinator @Inject constructor(
                 .remove(KEY_LAST_SUMMARY)
                 .commit()
         }
+        notificationDispatcher.cancelNotification(NOTIF_ID_ELECTRICITY)
+        notificationDispatcher.cancelNotification(NOTIF_ID_APPROVAL)
+        notificationDispatcher.cancelNotification(NOTIF_ID_PARCEL)
     }
 
     companion object {

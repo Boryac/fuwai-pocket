@@ -360,7 +360,7 @@ class CardViewModel @Inject constructor(
                 status.update {
                     it.copy(
                         authBusy = false,
-                        snackbarMessage = "已绑定完美校园，当前校园卡余额 ¥${"%.2f".format(snap.totalBalance)}",
+                        snackbarMessage = "已绑定校园卡账号，当前校园卡余额 ¥${"%.2f".format(snap.totalBalance)}",
                     )
                 }
                 onSuccess()
@@ -395,7 +395,7 @@ class CardViewModel @Inject constructor(
                 status.update {
                     it.copy(
                         authBusy = false,
-                        snackbarMessage = "已绑定完美校园，校园卡余额 ¥${"%.2f".format(snap.totalBalance)}$suffix",
+                        snackbarMessage = "已绑定校园卡账号，校园卡余额 ¥${"%.2f".format(snap.totalBalance)}$suffix",
                     )
                 }
                 onSuccess()
@@ -596,11 +596,11 @@ fun CardScreen(
                         }
                     }
                 } else {
-                    // 未绑定完美校园：清晰引导绑定，同时平滑兜底展示原学校门户余额（如已连 CAS）
+                    // 未绑定校园卡渠道：清晰引导绑定，同时平滑兜底展示原学校门户余额（如已连 CAS）
                     if (!state.wanxiaoConnected) {
                         BentoCard(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "绑定完美校园",
+                                text = "绑定校园卡账号",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
@@ -622,7 +622,7 @@ fun CardScreen(
                                 ) {
                                     MorphIcon(AppIcons.CreditCard, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
-                                    Text("绑定完美校园", maxLines = 1, softWrap = false)
+                                    Text("绑定校园卡账号", maxLines = 1, softWrap = false)
                                 }
                                 HyperSecondaryButton(
                                     onClick = {
@@ -661,7 +661,7 @@ fun CardScreen(
                     if (state.loading && snap == null) {
                         SkeletonHeroCard()
                         SkeletonListItems(count = 4)
-                    } else if (snap != null && snap.balance != null) {
+                    } else if (snap != null) {
                         CardBalanceHero(
                             snapshot = snap,
                             updatedAtMillis = state.updatedAtMillis,
@@ -672,9 +672,15 @@ fun CardScreen(
                         EmptyStateCard(
                             icon = AppIcons.AccountBalanceWallet,
                             title = "暂无校园卡数据",
-                            message = "绑定完美校园或登录统一认证查看",
+                            message = "绑定校园卡账号或登录统一认证查看",
                             actionLabel = "去登录",
                             onAction = { onOpenLogin(AuthKind.CAS) },
+                        )
+                    } else if (state.error.isNullOrBlank()) {
+                        EmptyStateCard(
+                            icon = AppIcons.AccountBalanceWallet,
+                            title = "暂无余额数据",
+                            message = "暂未取得可显示的余额，请稍后刷新",
                         )
                     }
 
@@ -866,7 +872,7 @@ private fun WanxiaoCardBalanceHero(
                     .distinct()
                     .joinToString(" · ")
                 Text(
-                    text = holder.ifBlank { card.schoolName.ifBlank { "已绑定完美校园" } },
+                    text = holder.ifBlank { card.schoolName.ifBlank { "已绑定校园卡账号" } },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
@@ -931,7 +937,7 @@ private fun WanxiaoCardLoginSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = if (alreadyConnected) "管理完美校园账号" else "绑定完美校园账号",
+                text = if (alreadyConnected) "管理校园卡账号" else "绑定校园卡账号",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
@@ -1146,13 +1152,23 @@ private fun CardBalanceHero(
                 FreshnessBadge(updatedAtMillis = updatedAtMillis)
             }
             Spacer(Modifier.height(14.dp))
-            AnimatedNumberText(
-                targetValue = snapshot.balance ?: 0.0,
-                formatter = { "¥%.2f".format(it) },
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.Bold,
-            )
+            val balance = snapshot.balance
+            if (balance == null) {
+                Text(
+                    text = "暂无余额数据",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } else {
+                AnimatedNumberText(
+                    targetValue = balance,
+                    formatter = { "¥%.2f".format(it) },
+                    style = MaterialTheme.typography.displaySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Spacer(Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

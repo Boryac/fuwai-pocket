@@ -2,6 +2,8 @@ package com.japt.pocket.v2.data.portal
 
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.error.SyncFailureCategory
+import com.japt.pocket.v2.core.error.classifySyncFailure
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.CachedSnapshot
@@ -39,6 +41,16 @@ private data class PreviousRead<T>(
     val sameEpochTrusted: Boolean,
 )
 
+/** UI-facing cache provenance: retained emissions must not cross an account boundary. */
+internal data class OwnedPortalCache<T>(
+    val snapshot: CachedSnapshot<T>,
+    val epoch: Long,
+    val ownerKey: String,
+) {
+    fun forAccount(expectedEpoch: Long, expectedOwner: String): CachedSnapshot<T>? =
+        snapshot.takeIf { epoch == expectedEpoch && expectedOwner.isNotBlank() && ownerKey == expectedOwner }
+}
+
 @Singleton
 class PortalRepository @Inject constructor(
     private val client: PortalClient,
@@ -56,10 +68,13 @@ class PortalRepository @Inject constructor(
     private var verifiedProfile: Pair<Long, String>? = null
 
     fun observeOverview(): Flow<CachedSnapshot<PortalOverviewSnapshot>?> =
+        observeOwnedOverview().map { it?.snapshot }
+
+    internal fun observeOwnedOverview(): Flow<OwnedPortalCache<PortalOverviewSnapshot>?> =
         observeScoped(KEY_OVERVIEW, PortalOverviewSnapshot.serializer())
 
     fun observeCampusCard(): Flow<CachedSnapshot<CampusCardSnapshot>?> =
-        observeScoped(KEY_CARD, CampusCardSnapshot.serializer())
+        observeScoped(KEY_CARD, CampusCardSnapshot.serializer()).map { it?.snapshot }
 
     fun resetSession() = client.resetSession()
 
@@ -68,7 +83,7 @@ class PortalRepository @Inject constructor(
      * 冷启动则核对快照写入时记录的账号标识。旧账号的持久化快照即使尚未被清理，也不会被新账号页面观察到。
      */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun <T> observeScoped(key: String, serializer: KSerializer<T>): Flow<CachedSnapshot<T>?> =
+    private fun <T> observeScoped(key: String, serializer: KSerializer<T>): Flow<OwnedPortalCache<T>?> =
         combine(
             auth.casAccountEpoch,
             auth.accountInfo
@@ -95,7 +110,7 @@ class PortalRepository @Inject constructor(
                     ) { snapshot, owner ->
                         snapshot?.takeIf {
                             PortalCachePolicy.allows(scope, it.updatedAtMillis, owner?.value)
-                        }
+                        }?.let { OwnedPortalCache(it, scope.epoch, scope.ownerKey) }
                     }
                 }
             }
@@ -149,8 +164,11 @@ class PortalRepository @Inject constructor(
     ): PreviousRead<T> {
         val sameEpochTrusted = bindEpoch(epoch)
         val cached = cacheStore.get(key, serializer)
+        val owner = cacheStore.get(KEY_CACHE_OWNER, String.serializer())?.value
         if (!sameEpoch(epoch)) portalAccountChanged()
-        return PreviousRead(cached, sameEpochTrusted)
+        val currentOwner = portalOwnerKey()
+        val owned = currentOwner.isNotBlank() && owner == currentOwner
+        return PreviousRead(cached.takeIf { owned }, sameEpochTrusted && owned)
     }
 
     /** 仅在库中仍是本次写入的那一份（值与时间戳都一致）时才回滚，绝不误删新账号随后写入的数据。 */
@@ -184,13 +202,14 @@ class PortalRepository @Inject constructor(
         val ticket = synchronized(stateLock) { requestGate.startOverview() }
         val previousRead = readPrevious(KEY_OVERVIEW, PortalOverviewSnapshot.serializer(), epoch)
         val cachedPrevious = previousRead.snapshot
-        val targetFilter = onlySources?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.takeIf { it.isNotEmpty() }
+        val legacy = SchoolConfig.PORTAL_BASE.isNotBlank()
+        val targetFilter = onlySources?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()?.takeIf { legacy && previousRead.sameEpochTrusted && it.isNotEmpty() }
         fun shouldFetch(label: String): Boolean = targetFilter == null || label in targetFilter
 
         val profileSource = if (shouldFetch("个人资料")) {
             fetch(
                 label = "个人资料",
-                call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
+                call = { client.get(FuistPortalApi.PATH_BASIC_INFO) },
                 parse = PortalOverviewParser::profile,
             )
         } else {
@@ -200,7 +219,7 @@ class PortalRepository @Inject constructor(
         val freshProfile = (profileSource as? PortalSource.Ready)?.value
         if (freshProfile != null && shouldFetch("个人资料")) markProfileVerified(epoch, freshProfile.userId)
 
-        val previousTrusted = targetFilter != null || PortalOverviewPolicy.canReusePrevious(
+        val previousTrusted = PortalOverviewPolicy.canReusePrevious(
             sameEpochTrusted = previousRead.sameEpochTrusted,
             hasFreshProfile = freshProfile != null,
             previousProfileUserId = cachedPrevious?.value?.profile?.userId,
@@ -217,7 +236,9 @@ class PortalRepository @Inject constructor(
         val gate = Semaphore(MAX_CONCURRENT_REQUESTS)
 
         val todoTask = async {
-            if (!shouldFetch("待办")) {
+            if (!legacy) {
+                PortalSource.Pending
+            } else if (!shouldFetch("待办")) {
                 PortalSource.Ready(previous.todo)
             } else {
                 gate.withPermit {
@@ -230,7 +251,9 @@ class PortalRepository @Inject constructor(
             }
         }
         val scheduleTask = async {
-            if (!shouldFetch("今日日程")) {
+            if (!legacy) {
+                PortalSource.Pending
+            } else if (!shouldFetch("今日日程")) {
                 PortalSource.Ready(previous.schedule)
             } else {
                 gate.withPermit {
@@ -248,7 +271,9 @@ class PortalRepository @Inject constructor(
             }
         }
         val weatherTask = async {
-            if (!shouldFetch("天气")) {
+            if (!legacy) {
+                PortalSource.Pending
+            } else if (!shouldFetch("天气")) {
                 PortalSource.Ready(previous.weather)
             } else {
                 gate.withPermit {
@@ -266,7 +291,11 @@ class PortalRepository @Inject constructor(
             }
         }
         val academicTask = async {
-            if (!shouldFetch("教学周")) {
+            if (!legacy) {
+                gate.withPermit {
+                    fetch("教学周", { client.get(FuistPortalApi.PATH_WEEK) }, PortalOverviewParser::fuistAcademicWeek)
+                }
+            } else if (!shouldFetch("教学周")) {
                 PortalSource.Ready(previous.academicCalendar)
             } else {
                 gate.withPermit {
@@ -294,7 +323,11 @@ class PortalRepository @Inject constructor(
             }
         }
         val borrowedTask = async {
-            if (!shouldFetch("在借图书")) {
+            if (!legacy) {
+                gate.withPermit {
+                    fetch("在借图书", { client.get(FuistPortalApi.PATH_LIBRARY_INFO) }, ::parseFuistLoanSummaryCount, retryOnce = false)
+                }
+            } else if (!shouldFetch("在借图书")) {
                 PortalSource.Ready(previous.borrowedBooks)
             } else if (userId.isBlank()) {
                 PortalSource.Failed("需先读取用户信息")
@@ -308,23 +341,26 @@ class PortalRepository @Inject constructor(
                 }
             }
         }
-        val balanceTask = async {
+        val balanceTask = async<PortalSource<PortalOverviewParser.FuistCardReading>> {
             if (!shouldFetch("一卡通")) {
-                PortalSource.Ready(previous.cardBalance)
-            } else if (userId.isBlank()) {
-                PortalSource.Failed("需先读取用户信息")
+                PortalSource.Ready(PortalOverviewParser.FuistCardReading(previous.cardBalance))
             } else {
                 gate.withPermit {
                     fetch(
                         label = "一卡通",
-                        call = { client.get("api/uppexcard/ext/dynamicData/YKT/YKTYE", mapOf("loginUserId" to userId)) },
-                        parse = PortalOverviewParser::cardBalance,
+                        call = { client.get(FuistPortalApi.PATH_CARD_INFO) },
+                        parse = { root ->
+                            if (!legacy) PortalOverviewParser.fuistCardReading(root)
+                            else PortalOverviewParser.cardBalance(root)?.let { PortalOverviewParser.FuistCardReading(it) }
+                        },
                     )
                 }
             }
         }
         val mailTask = async {
-            if (!shouldFetch("未读邮件")) {
+            if (!legacy) {
+                PortalSource.Pending
+            } else if (!shouldFetch("未读邮件")) {
                 PortalSource.Ready(previous.mail)
             } else {
                 gate.withPermit {
@@ -336,7 +372,7 @@ class PortalRepository @Inject constructor(
                 }
             }
         }
-        val noticeTasks = NOTICE_COLUMNS.map { col ->
+        val noticeTasks = (if (legacy) NOTICE_COLUMNS else emptyList()).map { col ->
             col to async {
                 if (!shouldFetch(col.label)) {
                     PortalSource.Ready(previous.notices.orEmpty().filter { it.column == col.label })
@@ -388,7 +424,9 @@ class PortalRepository @Inject constructor(
             weather = (weather as? PortalSource.Ready)?.value ?: previous.weather,
             notices = noticeList ?: previous.notices,
             borrowedBooks = (borrowed as? PortalSource.Ready)?.value ?: previous.borrowedBooks,
-            cardBalance = (balance as? PortalSource.Ready)?.value ?: previous.cardBalance,
+            // A successful explicit no-record result clears a previously cached amount.
+            // Only a genuine failure retains the old balance.
+            cardBalance = PortalOverviewParser.mergeCardBalance(previous.cardBalance, balance),
             mail = (mail as? PortalSource.Ready)?.value ?: previous.mail,
             academicCalendar = (academic as? PortalSource.Ready)?.value ?: previous.academicCalendar,
         )
@@ -403,15 +441,21 @@ class PortalRepository @Inject constructor(
             "一卡通" to balance,
             "未读邮件" to mail,
         )
-        val failures = (corePairs.mapNotNull { (label, src) ->
+        val supportedPairs = corePairs.filter { (_, src) -> src !is PortalSource.Pending }
+        val failures = (supportedPairs.mapNotNull { (label, src) ->
             if (src is PortalSource.Failed) label else null
         } + noticeResults.mapNotNull { (col, src) ->
             if (src is PortalSource.Failed) col.label else null
         }).distinct()
-        val succeededCount = corePairs.count { (_, src) -> src is PortalSource.Ready } +
+        val failureCategories = (supportedPairs.mapNotNull { (label, src) ->
+            (src as? PortalSource.Failed)?.let { label to it.category }
+        } + noticeResults.mapNotNull { (col, src) ->
+            (src as? PortalSource.Failed)?.let { col.label to it.category }
+        }).toMap()
+        val succeededCount = supportedPairs.count { (_, src) -> src is PortalSource.Ready } +
             noticeResults.count { (_, src) -> src is PortalSource.Ready }
-        val totalCount = corePairs.size + noticeResults.size
-        val requiresLogin = corePairs.any { (_, src) -> src is PortalSource.Failed && src.needsLogin } ||
+        val totalCount = supportedPairs.size + noticeResults.size
+        val requiresLogin = supportedPairs.any { (_, src) -> src is PortalSource.Failed && src.needsLogin } ||
             noticeResults.any { (_, src) -> src is PortalSource.Failed && src.needsLogin }
 
         var overviewWritten = false
@@ -450,7 +494,8 @@ class PortalRepository @Inject constructor(
                         String.serializer(),
                         now,
                     )
-                    if (merged.cardBalance != null) {
+                    val cardNoRecord = (balance as? PortalSource.Ready)?.value?.noRecord == true
+                    if (merged.cardBalance != null || cardNoRecord) {
                         val cardAllowed = synchronized(stateLock) {
                             sameEpoch(epoch) && requestGate.canCommitCard(ticket)
                         }
@@ -465,10 +510,12 @@ class PortalRepository @Inject constructor(
                                 balance = merged.cardBalance,
                                 userName = merged.profile?.displayName ?: prevCard?.userName.orEmpty(),
                                 userId = merged.profile?.userId ?: prevCard?.userId.orEmpty(),
-                                sections = prevCard?.sections.orEmpty(),
-                                source = prevCard?.source?.ifBlank { "YKT/YKTYE" } ?: "YKT/YKTYE",
+                                sections = if (cardNoRecord) emptyList() else prevCard?.sections.orEmpty(),
+                                source = if (cardNoRecord) "i福外（暂无记录）" else
+                                    prevCard?.source?.ifBlank { if (legacy) "YKT/YKTYE" else "i福外" }
+                                        ?: if (legacy) "YKT/YKTYE" else "i福外",
                                 yktBalanceRaw = merged.cardBalance,
-                                diagnostic = prevCard?.diagnostic.orEmpty(),
+                                diagnostic = if (cardNoRecord) "门户成功返回空列表，未提供余额。" else prevCard?.diagnostic.orEmpty(),
                             )
                             cacheStore.put(KEY_CARD, AuthKind.CAS, card, CampusCardSnapshot.serializer(), now)
                             writtenCard = card
@@ -509,7 +556,22 @@ class PortalRepository @Inject constructor(
             succeededCount = succeededCount,
             totalCount = totalCount,
             persisted = overviewWritten,
+            failureCategories = failureCategories,
         )
+    }
+
+    suspend fun fuistCardTransactions(): List<CardTransaction> {
+        val today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+        val result = client.get(FuistPortalApi.PATH_CARD_CONSUMER, FuistCardTransactions.params(today))
+        if (result.statusCode == PortalClient.RELOGIN_CODE) throw AppError.ReLoginRequired("请重新登录统一认证")
+        if (!result.success || result.httpCode != 200) throw AppError.Business("消费明细暂不可用")
+        return FuistCardTransactions.parse(result.data)
+    }
+
+    suspend fun fuistCardBalance(): Double? {
+        val result = client.get(FuistPortalApi.PATH_CARD_INFO)
+        if (!result.success) throw AppError.Business(result.message.ifBlank { "校园卡服务暂不可用" })
+        return PortalOverviewParser.cardBalance(result.data)
     }
 
     /**
@@ -532,7 +594,7 @@ class PortalRepository @Inject constructor(
 
         val profileSource = fetch(
             label = "个人资料",
-            call = { client.get("api/uppschedule/schedule/global/getDefaultSetting") },
+            call = { client.get(FuistPortalApi.PATH_BASIC_INFO) },
             parse = PortalOverviewParser::profile,
         )
         if (!sameEpoch(epoch)) portalAccountChanged()
@@ -556,17 +618,21 @@ class PortalRepository @Inject constructor(
         )
         diagLines += "用户信息：" + if (userId.isNotBlank()) "已获取（尾号 ${userId.takeLast(4)}）" else "未获取到 userId"
 
-        val yktResult = if (userId.isBlank()) {
+        val legacy = SchoolConfig.PORTAL_BASE.isNotBlank()
+        var fuistNoCardRecord = false
+        val yktResult: PortalSource<Double?> = if (legacy && userId.isBlank()) {
             diagLines += "YKT/YKTYE：跳过（缺少 userId）"
             PortalSource.Failed("未能读取用户编号")
         } else {
             try {
-                val env = client.get("api/uppexcard/ext/dynamicData/YKT/YKTYE", mapOf("loginUserId" to userId))
+                val env = client.get(FuistPortalApi.PATH_CARD_INFO)
+                val reading = if (!legacy && env.success && env.statusCode != PortalClient.RELOGIN_CODE) {
+                    PortalOverviewParser.fuistCardReading(env.data)
+                } else null
+                fuistNoCardRecord = reading?.noRecord == true
                 val parsed = if (env.success && env.data != null && env.data !is JsonPrimitive) {
-                    PortalOverviewParser.cardBalance(env.data)
-                } else {
-                    null
-                }
+                    reading?.balance ?: PortalOverviewParser.cardBalance(env.data)
+                } else null
                 diagLines += buildString {
                     append("GET YKT/YKTYE -> HTTP ${env.httpCode} meta=${env.statusCode} success=${env.success}")
                     if (parsed != null) {
@@ -580,6 +646,7 @@ class PortalRepository @Inject constructor(
                     env.statusCode == PortalClient.RELOGIN_CODE ->
                         PortalSource.Failed("登录状态已失效，请重新登录", needsLogin = true)
                     parsed != null -> PortalSource.Ready(parsed)
+                    fuistNoCardRecord -> PortalSource.Ready(null)
                     !env.success -> PortalSource.Failed(env.message.ifBlank { "门户余额接口暂不可用" })
                     else -> PortalSource.Failed("门户 YKT/YKTYE 返回空列表或无余额字段")
                 }
@@ -598,7 +665,15 @@ class PortalRepository @Inject constructor(
         var detailSourceName = ""
         var detailSections = emptyList<CardSection>()
 
-        runCatching {
+        if (!legacy && !fuistNoCardRecord) {
+            runCatching {
+                val env = client.get(FuistPortalApi.PATH_CARD_INFO)
+                if (env.success && env.statusCode != PortalClient.RELOGIN_CODE && env.data != null) {
+                    detailSections = PortalOverviewParser.genericCardSections(env.data)
+                    if (detailSections.isNotEmpty()) detailSourceName = "i福外"
+                }
+            }.onFailure { if (it is CancellationException) throw it }
+        } else if (legacy) runCatching {
             val env = client.get("api/uppexcard/iPass/getIpassDetail/")
             val secs = if (env.success && env.statusCode != PortalClient.RELOGIN_CODE && env.data != null && env.data !is JsonPrimitive) {
                 PortalOverviewParser.genericCardSections(env.data)
@@ -615,7 +690,7 @@ class PortalRepository @Inject constructor(
             diagLines += "GET iPass/getIpassDetail/ -> 异常：${e.toUserMessage()}"
         }
 
-        if (detailSections.isEmpty()) {
+        if (legacy && detailSections.isEmpty()) {
             runCatching {
                 val pageEnv = client.get("api/upp/pages/getPageByUserAndUrl", mapOf("url" to "yktxq"))
                 val refs = if (pageEnv.success && pageEnv.data != null && pageEnv.data !is JsonPrimitive) {
@@ -662,7 +737,7 @@ class PortalRepository @Inject constructor(
 
         val yktBalance = (yktResult as? PortalSource.Ready)?.value
         val detailBalance = PortalOverviewParser.extractBalanceFromSections(detailSections)
-        val hasFreshCardData = yktBalance != null || detailBalance != null || detailSections.isNotEmpty()
+        val hasFreshCardData = fuistNoCardRecord || yktBalance != null || detailBalance != null || detailSections.isNotEmpty()
         if (!hasFreshCardData) {
             // 没有任何本次新鲜数据：不写缓存、不把旧余额重新标成最新，让页面显式看到失败。
             val message = (yktResult as? PortalSource.Failed)?.message ?: "未能读取一卡通数据"
@@ -675,9 +750,10 @@ class PortalRepository @Inject constructor(
             else -> detailBalance
         }
         val source = when {
+            fuistNoCardRecord -> "i福外（暂无记录）"
             detailBalance != null && detailBalance > 0.0 && (yktBalance == null || yktBalance == 0.0) ->
                 detailSourceName.ifBlank { "门户明细" }
-            yktBalance != null -> "YKT/YKTYE"
+            yktBalance != null -> if (legacy) "YKT/YKTYE" else "i福外"
             detailSourceName.isNotBlank() -> detailSourceName
             detailSections.isNotEmpty() -> "门户明细"
             else -> ""
@@ -738,7 +814,7 @@ class PortalRepository @Inject constructor(
         retryOnce: Boolean = true,
     ): PortalSource<T> {
         val first = fetchOnce(label, call, parse)
-        if (!retryOnce || first !is PortalSource.Failed || first.needsLogin) return first
+        if (!retryOnce || SchoolConfig.PORTAL_HOST == "cas.fzfu.edu.cn" || first !is PortalSource.Failed || first.needsLogin) return first
         delay(SILENT_RETRY_DELAY_MS)
         return fetchOnce(label, call, parse)
     }
@@ -753,12 +829,12 @@ class PortalRepository @Inject constructor(
             env.statusCode == PortalClient.RELOGIN_CODE ->
                 PortalSource.Failed("登录状态已失效，请重新登录", needsLogin = true)
             !env.success ->
-                PortalSource.Failed(env.message.ifBlank { "${label}暂时不可用" })
-            env.data == null || env.data is JsonPrimitive ->
-                PortalSource.Failed("门户未返回${label}数据")
+                PortalSource.Failed(env.message.ifBlank { "${label}暂时不可用" }, category = SyncFailureCategory.API_CHANGED)
+            env.data == null ->
+                PortalSource.Failed("门户未返回${label}数据", category = SyncFailureCategory.API_CHANGED)
             else ->
                 parse(env.data)?.let { PortalSource.Ready(it) }
-                    ?: PortalSource.Failed("${label}数据格式有变化")
+                    ?: PortalSource.Failed("${label}数据格式有变化", category = SyncFailureCategory.API_CHANGED)
         }
     } catch (e: CancellationException) {
         throw e
@@ -766,15 +842,16 @@ class PortalRepository @Inject constructor(
         PortalSource.Failed(
             message = e.toUserMessage(),
             needsLogin = e is AppError.ReLoginRequired,
+            category = e.classifySyncFailure().category,
         )
     }
 
     private data class NoticeColumn(val label: String, val id: String)
 
     companion object {
-        const val KEY_OVERVIEW = "portal_overview_v2"
-        const val KEY_CARD = "campus_card_v2"
-        private const val KEY_CACHE_OWNER = "portal_cache_owner_v1"
+        const val KEY_OVERVIEW = "fuist_portal_overview_v3"
+        const val KEY_CARD = "fuist_campus_card_v3"
+        private const val KEY_CACHE_OWNER = "fuist_portal_cache_owner_v2"
         private const val MAX_NOTICES = 8
         private const val MAX_CONCURRENT_REQUESTS = 3
         private const val SILENT_RETRY_DELAY_MS = 700L

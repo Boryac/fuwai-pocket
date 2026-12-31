@@ -78,8 +78,13 @@ object ZfSyncPolicy {
         today: LocalDate = LocalDate.now(),
     ): ZfSemesterPlan {
         val activeId = active?.id?.takeIf { it > 0L }
-        val existingTarget = existing
-            .filter { it.name.trim() == target.name && it.term == target.term }
+        val usableCalendar = calendar?.takeIf { calendarMatchesTarget(it, target) }
+        val candidates = existing.filter { it.name.trim() == target.name && it.term == target.term }
+        // Do not reinterpret existing manually authored Monday semesters as Sunday weeks.
+        // A separately created Sunday semester is selected for all future official imports.
+        val expectedAnchor = usableCalendar?.weekStartDay ?: candidates.firstOrNull { it.weekStartDay == 7 }?.weekStartDay ?: 1
+        val existingTarget = candidates
+            .filter { it.weekStartDay == expectedAnchor }
             .sortedWith(
                 compareByDescending<Semester> { activeId != null && it.id == activeId }
                     .thenByDescending { it.isActive }
@@ -93,8 +98,8 @@ object ZfSyncPolicy {
             startDate = defaultStartDate(target),
             totalWeeks = 18,
             isActive = false,
+            weekStartDay = expectedAnchor,
         )
-        val usableCalendar = calendar?.takeIf { calendarMatchesTarget(it, target) }
         val calStart = usableCalendar?.startDate?.trim()
             ?.takeIf { it.isNotBlank() && TimeTable.parseDate(it) != null }
         val calWeeks = usableCalendar?.totalWeeks?.takeIf { it in 1..30 }

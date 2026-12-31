@@ -4,11 +4,6 @@ import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
-import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,14 +41,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -73,7 +68,7 @@ import com.japt.pocket.v2.domain.traffic.BusVehicle
 
 /**
  * 公交查询：附近实时到站、线路/地点搜索、线路动态与站牌详情。
- * 实时数据来自官方公开接口；没有可靠数据时保留空态，不推算或编造到站时间。
+ * 实时数据来自车来了公开服务；没有可靠数据时保留空态，不推算或编造到站时间。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,23 +77,14 @@ fun BusQueryScreen(
     viewModel: BusQueryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { result ->
-        if (result.values.any { it } || context.hasBusLocationPermission()) {
-            viewModel.useMyLocation()
-        } else {
-            viewModel.onLocationPermissionDenied()
-        }
-    }
-    val requestLocation = {
-        if (context.hasBusLocationPermission()) {
-            viewModel.useMyLocation()
-        } else {
-            permissionLauncher.launch(
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
-            )
+    val uriHandler = LocalUriHandler.current
+    val guideUrl = BusPresentation.campusGuideUrl(state.city)
+    val openCampusGuide: (() -> Unit)? = guideUrl?.let { url ->
+        {
+            runCatching { uriHandler.openUri(url) }.onFailure {
+                AppCenterHudBus.show("暂时无法打开学校出行指南")
+            }
+            Unit
         }
     }
     LaunchedEffect(state.city?.id) {
@@ -222,52 +208,30 @@ fun BusQueryScreen(
                         )
                     }
                     state.nearby.isEmpty() -> item(key = "nearby-empty") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EmptyStateCard(
-                                icon = AppIcons.BusFront,
-                                title = if (state.nearbyLabel == "尚未定位") "尚未获取当前位置" else "附近暂无公交站",
-                                message = if (state.nearbyLabel == "尚未定位") {
-                                    "点击下方使用当前位置查询附近站点，也可以直接搜索线路与站名。"
-                                } else {
-                                    "可以定位到我的位置，或在上方直接搜索线路与站名。"
-                                },
-                            )
-                            BusActionPill(
-                                label = if (state.usingMyLocation) "已使用我的位置" else "定位到我的位置",
-                                icon = AppIcons.LocationOn,
-                                onClick = requestLocation,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (state.locationError != null) {
-                                Text(
-                                    state.locationError.orEmpty(),
-                                    Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                )
-                            }
-                        }
+                        EmptyStateCard(
+                            icon = AppIcons.BusFront,
+                            title = if (state.nearbyLabel == "其他城市") "可按线路与站名查询" else "校区附近暂无公交站",
+                            message = if (state.nearbyLabel == "其他城市") {
+                                "请输入站名或线路，查询该城市的实时公交。"
+                            } else {
+                                "试试上方搜索站名与线路，或刷新公交数据。"
+                            },
+                            actionLabel = if (state.nearbyLabel == "其他城市") null else "刷新到站",
+                            onAction = if (state.nearbyLabel == "其他城市") null else viewModel::refreshNearby,
+                        )
                     }
                     else -> {
                         item(key = "nearby-actions") {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                BusActionPill(
-                                    label = if (state.usingMyLocation) "已使用我的位置" else "定位到我的位置",
-                                    icon = AppIcons.LocationOn,
-                                    onClick = requestLocation,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                BusActionPill(
-                                    label = if (state.nearbyLoading) "刷新中…" else "刷新到站",
-                                    icon = AppIcons.Refresh,
-                                    onClick = viewModel::refreshNearby,
-                                    enabled = !state.nearbyLoading,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (state.locationError != null || state.nearbyError != null) {
+                            BusActionPill(
+                                label = if (state.nearbyLoading) "刷新中…" else "刷新到站",
+                                icon = AppIcons.Refresh,
+                                onClick = viewModel::refreshNearby,
+                                enabled = !state.nearbyLoading,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (state.nearbyError != null) {
                                 Text(
-                                    state.locationError ?: state.nearbyError.orEmpty(),
+                                    state.nearbyError.orEmpty(),
                                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.error,
@@ -328,10 +292,23 @@ fun BusQueryScreen(
                     state.stationSearchLoading -> item(key = "search-loading") { LoadingStateCard("正在搜索线路与站点…") }
                     state.stationSearchError != null && filteredLines.isEmpty() && state.stations.isEmpty() ->
                         item(key = "search-error") {
-                            ErrorStateCard(title = "搜索暂不可用", message = state.stationSearchError.orEmpty(), primaryLabel = "重试", onPrimary = viewModel::retrySearch)
+                            ErrorStateCard(
+                                title = "搜索暂不可用",
+                                message = state.stationSearchError.orEmpty(),
+                                primaryLabel = "重试",
+                                onPrimary = viewModel::retrySearch,
+                                secondaryLabel = guideUrl?.let { "学校出行指南" },
+                                onSecondary = openCampusGuide,
+                            )
                         }
                     filteredLines.isEmpty() && state.stations.isEmpty() -> item(key = "search-empty") {
-                        EmptyStateCard(icon = AppIcons.Search, title = "没有找到“$query”", message = "试试完整线路名、地标或减少关键词。")
+                        EmptyStateCard(
+                            icon = AppIcons.Search,
+                            title = "没有找到“$query”",
+                            message = BusPresentation.emptySearchExplanation(state.city),
+                            actionLabel = guideUrl?.let { "学校出行指南" },
+                            onAction = openCampusGuide,
+                        )
                     }
                 }
                 if (state.stations.isNotEmpty()) {
@@ -344,7 +321,7 @@ fun BusQueryScreen(
                 }
                 if (filteredLines.isNotEmpty()) {
                     item(key = "search-lines-header") {
-                        BusSectionHeader(title = "匹配线路", subtitle = "点击查看官方运营状态、车辆与站点")
+                        BusSectionHeader(title = "匹配线路", subtitle = "点击查看线路运营状态、车辆与站点")
                     }
                     items(filteredLines, key = { "search-line-${it.identity}" }) { line ->
                         BusLineCard(line = line, onClick = { viewModel.selectLine(line) })
@@ -394,10 +371,6 @@ private fun openBoardLine(viewModel: BusQueryViewModel, board: BusLineBoard) {
     viewModel.closeStation()
     viewModel.selectLine(board.line)
 }
-
-private fun Context.hasBusLocationPermission(): Boolean =
-    ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-        ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
 @Composable
 private fun BusSectionHeader(title: String, subtitle: String? = null, badge: String? = null) {
@@ -506,7 +479,7 @@ private fun BoardLineRow(board: BusLineBoard, onClick: () -> Unit) {
                 }
             }
             if (board.traffic.isNotBlank()) {
-                Text("官方路况提示：${board.traffic}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("路况提示：${board.traffic}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -532,7 +505,7 @@ private fun BusLineCard(line: BusLine, onClick: () -> Unit) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(BusPresentation.directionLabel(line), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    listOf(line.start, line.end).filter { it.isNotBlank() }.joinToString(" → ").ifBlank { "起终点以官方线路详情为准" },
+                    listOf(line.start, line.end).filter { it.isNotBlank() }.joinToString(" → ").ifBlank { "请查看线路详情" },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -626,7 +599,7 @@ private fun BusLineSheet(original: BusLine, state: BusQueryUiState, onRetry: () 
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(BusPresentation.directionLabel(line), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("实时信息来自官方公交数据 · 下拉查看完整站序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("实时信息来自车来了 · 下拉查看完整站序", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -641,7 +614,7 @@ private fun BusLineSheet(original: BusLine, state: BusQueryUiState, onRetry: () 
                         val facts = listOfNotNull(
                             line.price.takeIf { it.isNotBlank() }?.let { "票价 $it" },
                             line.stationCount.takeIf { it > 0 }?.let { "共 $it 站" },
-                            line.intervalMinutes.takeIf { it >= 0 }?.let { if (it == 0) "间隔以官方为准" else "间隔约 $it 分钟" },
+                            line.intervalMinutes.takeIf { it >= 0 }?.let { if (it == 0) "间隔以实际运营为准" else "间隔约 $it 分钟" },
                         )
                         if (facts.isNotEmpty()) {
                             Text(facts.joinToString("  ·  "), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
@@ -651,7 +624,7 @@ private fun BusLineSheet(original: BusLine, state: BusQueryUiState, onRetry: () 
                         }
                         val departure = detail?.departureNote.orEmpty().ifBlank { detail?.prediction.orEmpty() }
                         if (departure.isNotBlank()) {
-                            Text("官方发车提示：$departure", style = MaterialTheme.typography.bodySmall)
+                            Text("发车提示：$departure", style = MaterialTheme.typography.bodySmall)
                         }
                         if (detail?.tip?.isNotBlank() == true) {
                             Text(detail.tip, style = MaterialTheme.typography.labelSmall)
@@ -672,11 +645,11 @@ private fun BusLineSheet(original: BusLine, state: BusQueryUiState, onRetry: () 
                     ErrorStateCard(title = "线路详情未完整更新", message = state.lineDetailError.orEmpty(), primaryLabel = "重试", onPrimary = onRetry)
                 }
             }
-            item(key = "vehicles-title") { BusSectionHeader(title = "动态车辆", subtitle = "仅展示官方当前返回的车辆，不用车辆数推算等待时间", badge = if (vehicles.isNotEmpty()) "${vehicles.size} 辆" else null) }
+            item(key = "vehicles-title") { BusSectionHeader(title = "动态车辆", subtitle = "仅展示服务当前返回的车辆，不用车辆数推算等待时间", badge = if (vehicles.isNotEmpty()) "${vehicles.size} 辆" else null) }
             if (vehicles.isEmpty()) {
                 item(key = "vehicles-empty") {
                     Text(
-                        if (state.lineDetailLoading) "正在读取官方车辆…" else "官方暂未返回运行中的车辆，可能已收班、等待发车或车辆定位尚未上报。",
+                        if (state.lineDetailLoading) "正在读取车辆…" else "服务暂未返回运行中的车辆，可能已收班、等待发车或车辆定位尚未上报。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -685,13 +658,13 @@ private fun BusLineSheet(original: BusLine, state: BusQueryUiState, onRetry: () 
             } else {
                 items(vehicles, key = { "vehicle-${it.identity}" }) { vehicle -> VehicleCard(vehicle) }
             }
-            item(key = "stops-title") { BusSectionHeader(title = "途经站点", subtitle = if (detail?.targetOrder != null && detail.targetOrder > 0) "官方指示站序 ${detail.targetOrder}" else "按官方站序排列", badge = if (stops.isNotEmpty()) "${stops.size} 站" else null) }
+            item(key = "stops-title") { BusSectionHeader(title = "途经站点", subtitle = if (detail?.targetOrder != null && detail.targetOrder > 0) "服务指示站序 ${detail.targetOrder}" else "按线路站序排列", badge = if (stops.isNotEmpty()) "${stops.size} 站" else null) }
             when {
                 state.stopsLoading && stops.isEmpty() -> item(key = "stops-loading") { LoadingStateCard("正在获取途经站点…") }
                 state.stopsError != null && stops.isEmpty() -> item(key = "stops-error") {
                     ErrorStateCard(title = "站点暂不可用", message = state.stopsError.orEmpty(), primaryLabel = "重试", onPrimary = onRetry)
                 }
-                stops.isEmpty() -> item(key = "stops-empty") { EmptyStateCard(AppIcons.BusFront, "暂无站点信息", "官方线路数据没有返回途经站。") }
+                stops.isEmpty() -> item(key = "stops-empty") { EmptyStateCard(AppIcons.BusFront, "暂无站点信息", "线路数据没有返回途经站。") }
                 else -> itemsIndexedStops(stops = stops, nearOrder = detail?.nearOrder ?: -1)
             }
         }
@@ -735,7 +708,7 @@ private fun VehicleCard(vehicle: BusVehicle) {
             }
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(vehicle.vehicleId.ifBlank { "官方动态车辆" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(vehicle.vehicleId.ifBlank { "动态车辆" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 Text(BusPresentation.vehicleHeadline(vehicle), style = MaterialTheme.typography.bodyMedium)
                 if (vehicle.nextStopName.isNotBlank() && vehicle.detail.isNotBlank()) {
                     Text(
@@ -745,7 +718,7 @@ private fun VehicleCard(vehicle: BusVehicle) {
                     )
                 }
                 if (vehicle.updatedAt.isNotBlank()) {
-                    Text("官方上报时间 ${vehicle.updatedAt}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("上报时间 ${vehicle.updatedAt}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -788,7 +761,7 @@ private fun BusStationSheet(station: BusStation, state: BusQueryUiState, onRetry
             }
             when {
                 loading && lines.isEmpty() -> item(key = "board-loading") { LoadingStateCard("正在读取站牌实时到站…") }
-                lines.isEmpty() && error == null -> item(key = "board-empty") { EmptyStateCard(AppIcons.BusFront, "暂无线路到站信息", "该站可能已收班，或官方暂未返回停靠线路。") }
+                lines.isEmpty() && error == null -> item(key = "board-empty") { EmptyStateCard(AppIcons.BusFront, "暂无线路到站信息", "该站可能已收班，或服务暂未返回停靠线路。") }
                 else -> {
                     item(key = "board-title") { BusSectionHeader(title = "本站各线路", subtitle = if (board != null) "同一实体站牌的多方向线路已合并展示" else "基础到站信息", badge = "${lines.size} 条") }
                     items(lines, key = { "board-${it.line.identity}" }) { item ->

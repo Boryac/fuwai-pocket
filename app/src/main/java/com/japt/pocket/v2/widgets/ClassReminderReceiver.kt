@@ -3,6 +3,7 @@ package com.japt.pocket.v2.widgets
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.japt.pocket.v2.data.widget.WidgetSessionState
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 import kotlinx.coroutines.CoroutineScope
@@ -32,24 +33,26 @@ class ClassReminderReceiver : BroadcastReceiver() {
         RECEIVER_SCOPE.launch {
             try {
                 // 必须先消费有效票据再通知：换号清除后遗留的广播或重复投递不能弹出旧账号课程。
-                if (!ClassReminderScheduler(appContext).consumeIfActive(requestCode, generation, courseId, startMs)) {
-                    return@launch
+                WidgetSessionState.withLock {
+                    if (!ClassReminderScheduler(appContext).consumeIfActive(requestCode, generation, courseId, startMs)) {
+                        return@withLock
+                    }
+                    // 尊重用户在「通知与提醒」里关闭上课提醒或开启免打扰时段的选择。
+                    if (!NotificationPolicyMirror.shouldDeliverClassReminder(appContext, CampusTime.now().toLocalTime())) {
+                        return@withLock
+                    }
+                    ClassReminderNotifier.show(
+                        context = appContext,
+                        courseId = courseId,
+                        courseName = courseName,
+                        room = room,
+                        sectionLabel = sectionLabel,
+                        startMs = startMs,
+                        endMs = endMs,
+                        title = explicitTitle,
+                        notificationId = requestCode,
+                    )
                 }
-                // 尊重用户在「通知与提醒」里关闭上课提醒或开启免打扰时段的选择。
-                if (!NotificationPolicyMirror.shouldDeliverClassReminder(appContext, CampusTime.now().toLocalTime())) {
-                    return@launch
-                }
-                ClassReminderNotifier.show(
-                    context = appContext,
-                    courseId = courseId,
-                    courseName = courseName,
-                    room = room,
-                    sectionLabel = sectionLabel,
-                    startMs = startMs,
-                    endMs = endMs,
-                    title = explicitTitle,
-                    notificationId = requestCode,
-                )
             } finally {
                 pendingResult.finish()
             }

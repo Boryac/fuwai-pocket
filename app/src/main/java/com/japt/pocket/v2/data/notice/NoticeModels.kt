@@ -10,20 +10,16 @@ data class NoticeChannel(
     val listUrl: String,
 )
 
+/** 官网导航指向的博达公告栏目。就业网不使用博达，单独打开官方入口。 */
 val NOTICE_CHANNELS: List<NoticeChannel> = listOf(
-    NoticeChannel("school_tzgg", "全校通知", "学校官网", "${SchoolConfig.NOTICE_SITE}/tzgg.htm"),
-    NoticeChannel("jwc_tzgg", "教务公告", "教务处", "${SchoolConfig.NOTICE_SITE}/jwc/tzgg.htm"),
-    NoticeChannel("xgc_tzgg", "学工公告", "学工处", "${SchoolConfig.NOTICE_SITE}/xgc/tzgg.htm"),
-    NoticeChannel("xgc_jdzx", "奖贷助学", "学工处", "${SchoolConfig.NOTICE_SITE}/xgc/jdzx.htm"),
-    NoticeChannel("jyxxw_zpxx", "招聘实习", "就业网", "${SchoolConfig.NOTICE_SITE}/jyxxw/zpxx.htm"),
-    NoticeChannel("jwc_bslc", "教务办事", "教务处", "${SchoolConfig.NOTICE_SITE}/jwc/jxyx/bslc.htm"),
-    NoticeChannel("school_jzyw", "吉职要闻", "学校官网", "${SchoolConfig.NOTICE_SITE}/jzyw.htm"),
-    NoticeChannel("jwc_jwdt", "教务动态", "教务处", "${SchoolConfig.NOTICE_SITE}/jwc/jwdt.htm"),
-    NoticeChannel("xgc_xljk", "心理健康", "学工处", "${SchoolConfig.NOTICE_SITE}/xgc/xljk.htm"),
-    NoticeChannel("xgc_xgdt", "学工动态", "学工处", "${SchoolConfig.NOTICE_SITE}/xgc/xgdt.htm"),
+    NoticeChannel("school_tzgg", "全校通知", "学校官网", "${SchoolConfig.NOTICE_SITE}/news/tzgg.htm"),
+    NoticeChannel("school_jzyw", "福外要闻", "学校官网", "${SchoolConfig.NOTICE_SITE}/news/fwyw_.htm"),
+    NoticeChannel("jwc_tzgg", "教务公告", "教务处", "https://www.fzfu.com/jwc/list.jsp?urltype=tree.TreeTempUrl&wbtreeid=1082"),
+    NoticeChannel("xgc_tzgg", "学工公告", "学工处", "https://www.fzfu.com/xfzx/index/tzgg.htm"),
 )
 
 const val NOTICE_CHANNEL_ALL = "all"
+internal const val NOTICE_EMPLOYMENT_SITE = SchoolConfig.EMPLOYMENT_URL
 
 @Serializable
 data class NoticeItem(

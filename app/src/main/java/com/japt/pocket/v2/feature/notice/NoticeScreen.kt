@@ -7,10 +7,11 @@ import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -58,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +68,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.HyperPullToRefreshBox
 import com.japt.pocket.v2.core.designsystem.EmptyStateCard
@@ -78,9 +80,11 @@ import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.notice.NOTICE_CHANNELS
 import com.japt.pocket.v2.data.notice.NOTICE_CHANNEL_ALL
+import com.japt.pocket.v2.data.notice.NOTICE_EMPLOYMENT_SITE
 import com.japt.pocket.v2.data.notice.NoticeItem
 import com.japt.pocket.v2.data.notice.NoticeRefreshException
 import com.japt.pocket.v2.data.notice.NoticeRepository
+import com.japt.pocket.v2.data.notice.isExternalNoticeArticle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -173,6 +177,7 @@ class NoticeViewModel @Inject constructor(
     private val settled = MutableStateFlow(false)
     private val error = MutableStateFlow<String?>(null)
     private val searchState = MutableStateFlow(OfficialSearchState())
+    private val partialList = MutableStateFlow<Pair<String, List<NoticeItem>>?>(null)
     private var refreshJob: Job? = null
     private var searchJob: Job? = null
     private var refreshSeq = 0L
@@ -198,6 +203,8 @@ class NoticeViewModel @Inject constructor(
             hasSettled = settled.value,
             error = err,
         )
+    }.combine(partialList) { base, partial ->
+        if (base.items.isEmpty() && partial != null && partial.first == base.channelId) base.copy(items = partial.second) else base
     }
 
     val state: StateFlow<NoticeUiState> = combine(
@@ -233,6 +240,7 @@ class NoticeViewModel @Inject constructor(
                     searchJob = null
                     loading.value = false
                     error.value = null
+                    partialList.value = null
                     searchState.value = OfficialSearchState()
                 }
             }
@@ -263,10 +271,14 @@ class NoticeViewModel @Inject constructor(
             error.value = null
             try {
                 repo.refreshChannel(ch)
+                if (isCurrentRefresh(seq, epoch, ch)) partialList.value = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: NoticeRefreshException) {
-                if (isCurrentRefresh(seq, epoch, ch)) error.value = e.message ?: "部分栏目刷新失败，已保留上次内容"
+                if (isCurrentRefresh(seq, epoch, ch)) {
+                    partialList.value = ch to e.partialItems
+                    error.value = "部分栏目暂不可用（${e.failedChannels.joinToString("、")}），可稍后重试"
+                }
             } catch (e: Throwable) {
                 if (isCurrentRefresh(seq, epoch, ch)) error.value = e.toUserMessage()
             } finally {
@@ -359,7 +371,7 @@ class NoticeViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NoticeScreen(
     initialChannelId: String = NOTICE_CHANNEL_ALL,
@@ -373,6 +385,8 @@ fun NoticeScreen(
     val haptics = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotion()
     val keyboard = LocalSoftwareKeyboardController.current
+    val uriHandler = LocalUriHandler.current
+    val supportsOfficialSearch = SchoolConfig.OFFICIAL_SEARCH_URL.isNotBlank()
     var keyword by rememberSaveable { mutableStateOf("") }
     val hotQueries = remember { listOf("奖学金", "放假", "专升本", "助学金", "考试", "招聘") }
 
@@ -390,11 +404,21 @@ fun NoticeScreen(
     fun submitOfficialSearch(q: String = keyword) {
         val trimmed = q.trim()
         keyboard?.hide()
+        if (!supportsOfficialSearch) {
+            keyword = trimmed
+            return
+        }
         if (trimmed.isEmpty()) {
             viewModel.clearSearch()
         } else {
             keyword = trimmed
             viewModel.searchOfficial(trimmed, append = false)
+        }
+    }
+
+    fun openOfficialWebPage(url: String) {
+        runCatching { uriHandler.openUri(url) }.onFailure {
+            scope.launch { snackbar.showSnackbar("无法打开浏览器") }
         }
     }
 
@@ -462,7 +486,7 @@ fun NoticeScreen(
                     },
                     placeholder = {
                         Text(
-                            text = "搜官网通知、奖学金…",
+                            text = if (supportsOfficialSearch) "搜官网通知、奖学金…" else "筛选当前公告",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -482,7 +506,7 @@ fun NoticeScreen(
                                     MorphIcon(AppIcons.Close, contentDescription = "清除搜索", size = 18.dp)
                                 }
                             }
-                            if (keyword.isNotBlank()) {
+                            if (supportsOfficialSearch && keyword.isNotBlank()) {
                                 IconButton(onClick = { submitOfficialSearch() }) {
                                     MorphIcon(AppIcons.Search, contentDescription = "官网全站搜", size = 20.dp)
                                 }
@@ -494,7 +518,7 @@ fun NoticeScreen(
                 )
             }
 
-            if (keyword.isNotBlank() && (!state.isSearchMode || state.searchQuery != keyword.trim())) {
+            if (supportsOfficialSearch && keyword.isNotBlank() && (!state.isSearchMode || state.searchQuery != keyword.trim())) {
                 item(key = "search_cta") {
                     HyperSecondaryButton(
                         onClick = { submitOfficialSearch() },
@@ -508,24 +532,26 @@ fun NoticeScreen(
             }
 
             item(key = "hot_queries") {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        "全站直搜：",
+                        if (supportsOfficialSearch) "全站直搜：" else "快速筛选：",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    hotQueries.forEach { tag ->
-                        AssistChip(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                submitOfficialSearch(tag)
-                            },
-                            label = { Text(tag) },
-                        )
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        hotQueries.forEach { tag ->
+                            AssistChip(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    submitOfficialSearch(tag)
+                                },
+                                label = { Text(tag) },
+                            )
+                        }
                     }
                 }
             }
@@ -559,9 +585,10 @@ fun NoticeScreen(
                 }
             } else {
                 item(key = "channels") {
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         FilterChip(
                             selected = state.channelId == NOTICE_CHANNEL_ALL,
@@ -581,6 +608,10 @@ fun NoticeScreen(
                                 label = { Text(ch.name) },
                             )
                         }
+                        AssistChip(
+                            onClick = { openOfficialWebPage(NOTICE_EMPLOYMENT_SITE) },
+                            label = { Text("招聘实习 · 官网") },
+                        )
                     }
                 }
 
@@ -649,12 +680,14 @@ fun NoticeScreen(
                         title = if (keyword.isNotBlank()) "未找到匹配「${keyword.trim()}」的公告" else "暂无缓存公告",
                         message = when {
                             state.isSearchMode -> "学校官网全站未检索到该关键词，可换个词试试或返回栏目列表。"
-                            keyword.isNotBlank() -> "当前列表未找到，可点上方按钮搜索学校官网历史公告。"
+                            keyword.isNotBlank() && supportsOfficialSearch -> "当前列表未找到，可点上方按钮搜索学校官网历史公告。"
+                            keyword.isNotBlank() -> "当前栏目没有匹配项，可切换栏目或更换关键词。"
                             else -> "下拉或点击下方按钮刷新学校公告。"
                         },
                         actionLabel = when {
                             state.isSearchMode -> "返回栏目"
-                            keyword.isNotBlank() -> "全站检索"
+                            keyword.isNotBlank() && supportsOfficialSearch -> "全站检索"
+                            keyword.isNotBlank() -> "清除筛选"
                             else -> "刷新"
                         },
                         onAction = {
@@ -663,7 +696,8 @@ fun NoticeScreen(
                                     keyword = ""
                                     viewModel.clearSearch()
                                 }
-                                keyword.isNotBlank() -> submitOfficialSearch()
+                                keyword.isNotBlank() && supportsOfficialSearch -> submitOfficialSearch()
+                                keyword.isNotBlank() -> { keyword = "" }
                                 else -> viewModel.refresh()
                             }
                         },
@@ -686,7 +720,7 @@ fun NoticeScreen(
                             modifier = Modifier.fillMaxWidth().then(itemMotion),
                             onClick = {
                                 viewModel.markRead(item.id)
-                                onOpenDetail(item)
+                                if (isExternalNoticeArticle(item.url)) openOfficialWebPage(item.url) else onOpenDetail(item)
                             },
                         ) {
                             Row(verticalAlignment = Alignment.Top) {

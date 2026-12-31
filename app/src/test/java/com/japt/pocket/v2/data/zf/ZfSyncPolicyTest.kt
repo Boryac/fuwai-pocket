@@ -3,6 +3,7 @@ package com.japt.pocket.v2.data.zf
 import com.japt.pocket.v2.domain.schedule.Semester
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
@@ -125,6 +126,44 @@ class ZfSyncPolicyTest {
         val plan = ZfSyncPolicy.reconcile(listOf(oldActive), oldActive, target, oldCalendar)
         assertEquals("2026-09-01", plan.semester.startDate)
         assertEquals(18, plan.semester.totalWeeks)
+    }
+
+    @Test
+    fun officialSundayCalendarCreatesSeparateSemesterAndReusesItWithoutTouchingManualMonday() {
+        val manual = Semester(id = 8L, name = "2026-2027", term = 1, startDate = "2026-08-30", totalWeeks = 20, isActive = true)
+        val target = ZfSyncPolicy.resolveTarget("2026" to "3", manual, 2026)
+        val calendar = requireNotNull(ZfAcademicParser.publicFuistCalendar("2026", "3"))
+        val plan = ZfSyncPolicy.reconcile(listOf(manual), manual, target, calendar)
+        assertTrue(plan.isNew)
+        assertFalse(plan.semester.isActive)
+        assertEquals(7, plan.semester.weekStartDay)
+        assertEquals("2026-08-30", plan.semester.startDate)
+        assertEquals(20, plan.semester.totalWeeks)
+        val imported = plan.semester.copy(id = 9L)
+        val reuse = ZfSyncPolicy.reconcile(listOf(manual, imported), manual, target, calendar)
+        assertFalse(reuse.isNew)
+        assertEquals(9L, reuse.semester.id)
+        assertEquals(1, manual.weekStartDay)
+    }
+
+    @Test
+    fun officialPublicCalendarIsExactTermAndNeverFillsMissingTeachingDays() {
+        val fall = requireNotNull(ZfAcademicParser.publicFuistCalendar("2026", "3"))
+        val spring = requireNotNull(ZfAcademicParser.publicFuistCalendar("2026", "12"))
+        assertEquals("2026-08-30", fall.startDate)
+        assertEquals("2027-01-16", fall.endDate)
+        assertEquals(20, fall.totalWeeks)
+        assertEquals("2027-02-21", spring.startDate)
+        assertEquals("2027-07-03", spring.endDate)
+        assertEquals(19, spring.totalWeeks)
+        assertTrue(fall.classDates.isEmpty())
+        assertNull(ZfAcademicParser.publicFuistCalendar("2025", "3"))
+        assertNull(ZfAcademicParser.publicFuistCalendar("2027", "3"))
+        assertNull(ZfAcademicParser.publicFuistCalendar("2026", "16"))
+        val stale = fall.copy(startDate = "2026-08-31", classDates = listOf("2026-08-31"))
+        assertTrue(ZfAcademicParser.resolveFuistCalendar("2026","3",stale)!!.classDates.isEmpty())
+        val same = fall.copy(classDates = listOf("2026-09-03"))
+        assertEquals(listOf("2026-09-03"), ZfAcademicParser.resolveFuistCalendar("2026","3",same)!!.classDates)
     }
 
     @Test

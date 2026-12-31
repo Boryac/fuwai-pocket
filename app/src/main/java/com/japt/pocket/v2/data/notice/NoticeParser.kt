@@ -1,5 +1,17 @@
 package com.japt.pocket.v2.data.notice
 
+import com.japt.pocket.v2.core.config.SchoolConfig
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal fun isNoticeSchoolHost(host: String): Boolean = SchoolConfig.SCHOOL_ALLOWED_DOMAINS.any { root ->
+    host == root || host.endsWith(".$root")
+}
+
+/** 福外要闻首屏可能全部是官网指定的微信公众号文章，不交由原生博达正文解析。 */
+internal fun isExternalNoticeArticle(url: String): Boolean = url.toHttpUrlOrNull()?.let {
+    it.isHttps && it.host == "mp.weixin.qq.com" && (it.encodedPath == "/s" || it.encodedPath.startsWith("/s/"))
+} == true
+
 object NoticeParser {
 
     private val DOT_ALL_CI = setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -36,9 +48,9 @@ object NoticeParser {
         """(?:\.(?:pdf|docx?|xlsx?|pptx?|zip|rar|7z|txt|csv)(?:\?|#|$)|/system/_content/download\.jsp|DownloadAttachUrl)""",
         RegexOption.IGNORE_CASE,
     )
-    private val SITE_SUFFIX = Regex("""[-—_|]\s*(?:吉安职业技术学院|吉职院|教务处|学工处|学生工作处|招生就业|就业信息网)[^-—_|]*$""")
+    private val SITE_SUFFIX = Regex("""[-—_|]\s*(?:福州外语外贸学院|福外|教务处|学工处|学生工作处|招生就业|就业信息网)[^-—_|]*$""")
     private val GENERIC_SITE_TITLES = setOf(
-        "吉安职业技术学院", "通知公告", "教务处", "学工处", "学生工作处", "吉职要闻", "就业信息网", "首页",
+        "福州外语外贸学院", "通知公告", "教务处", "学工处", "学生工作处", "福外要闻", "就业信息网", "首页",
     )
     private val BLANK_LINE = Regex("""\n[ \t\u00A0\u3000]*\n""")
     private val NUMERIC_ENTITY = Regex("""&#(x?[0-9A-Fa-f]+);""")
@@ -90,12 +102,12 @@ object NoticeParser {
     fun parseList(html: String, pageUrl: String, channel: NoticeChannel): NoticePage {
         if (detectShellPage(html) != null) return NoticePage()
         val cleaned = clean(html)
-        val rows = LINE_ITEM.findAll(cleaned).mapNotNull { rowOf(it.value) }.toList()
-            .ifEmpty { Regex("""<li\b[^>]*>(.*?)</li>""", DOT_ALL_CI).findAll(cleaned).mapNotNull { rowOf(it.value) }.toList() }
+        val rows = LINE_ITEM.findAll(cleaned).mapNotNull { rowOf(it.value, pageUrl) }.toList()
+            .ifEmpty { Regex("""<li\b[^>]*>(.*?)</li>""", DOT_ALL_CI).findAll(cleaned).mapNotNull { rowOf(it.value, pageUrl) }.toList() }
             .ifEmpty {
                 ANCHOR.findAll(cleaned).mapNotNull { a ->
                     val href = a.groupValues[2]
-                    if (!ARTICLE_HREF.containsMatchIn(href)) return@mapNotNull null
+                    if (!isArticleHref(href, pageUrl)) return@mapNotNull null
                     RawRow(
                         href = href,
                         text = normalizeSpace(stripTags(a.groupValues[4])),
@@ -334,7 +346,9 @@ object NoticeParser {
             when {
                 href.isBlank() || href.startsWith("javascript", true) -> text
                 ATTACHMENT_HREF.containsMatchIn(href) -> " " + slot(NoticeBlock.Link(text.ifBlank { "附件下载" }, resolveUrl(pageUrl, href), true))
-                href.startsWith("http", true) && !href.contains("japt.com.cn", true) -> " " + slot(NoticeBlock.Link(text.ifBlank { href }, resolveUrl(pageUrl, href), false))
+                href.startsWith("http", true) &&
+                    !href.contains("fzfu.edu.cn", true) &&
+                    !href.contains("fzfu.com", true) -> " " + slot(NoticeBlock.Link(text.ifBlank { href }, resolveUrl(pageUrl, href), false))
                 else -> text
             }
         }
@@ -417,10 +431,16 @@ object NoticeParser {
 
     private data class RawRow(val href: String, val text: String, val titleAttr: String, val html: String)
 
-    private fun rowOf(chunk: String): RawRow? {
+    private fun isArticleHref(href: String, pageUrl: String): Boolean {
+        val resolved = resolveUrl(pageUrl, href).toHttpUrlOrNull() ?: return false
+        return (resolved.isHttps && isNoticeSchoolHost(resolved.host) && ARTICLE_HREF.containsMatchIn(resolved.encodedPath.removePrefix("/"))) ||
+            isExternalNoticeArticle(resolved.toString())
+    }
+
+    private fun rowOf(chunk: String, pageUrl: String): RawRow? {
         val anchor = ANCHOR.find(chunk) ?: return null
         val href = anchor.groupValues[2]
-        if (!ARTICLE_HREF.containsMatchIn(href)) return null
+        if (!isArticleHref(href, pageUrl)) return null
         val attrs = anchor.groupValues[1] + " " + anchor.groupValues[3]
         return RawRow(
             href = href,

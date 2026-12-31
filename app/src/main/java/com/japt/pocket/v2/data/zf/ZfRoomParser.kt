@@ -34,44 +34,15 @@ object ZfRoomParser {
      * - 明确的空 rows/total=0 → Data(emptyList())，才是真实空结果。
      */
     fun parseChecked(raw: String): ZfRowsResult<List<RoomEntry>> {
-        if (raw.isBlank()) return ZfRowsResult.Failure("空闲教室接口返回空响应，可能登录已失效，请重新登录后重试。")
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
-            ?: return ZfRowsResult.Failure("空闲教室数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
-        if (root !is JsonObject && root !is JsonArray) {
-            return ZfRowsResult.Failure("空闲教室数据格式异常，请稍后重试。")
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "空闲教室")) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value
         }
-        val explicit = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.totalIsZero(root)
-        if (!explicit) {
-            return ZfRowsResult.Failure("空闲教室响应中未找到教室列表，可能登录已失效或接口变更，请重新登录后重试。")
+        if (rows.any { it.textOf(*ROOM_NAME_KEYS).isNullOrBlank() }) {
+            return ZfRowsResult.Failure("空闲教室包含无法识别的房间记录")
         }
-        val rowObjects = collectRowObjects(root)
-        ZfResponseChecks.businessFailure(root, hasRows = rowObjects.isNotEmpty())?.let {
-            return ZfRowsResult.Failure(it)
-        }
-        val roomRows = rowObjects.filter { it.hasAny(*ROOM_NAME_KEYS) }
-        if (rowObjects.isNotEmpty() && roomRows.isEmpty()) {
-            return ZfRowsResult.Failure("空闲教室数据格式异常（未识别到教室字段），请稍后重试。")
-        }
-        val entries = roomRows.mapNotNull(::rowToEntry).distinctBy { it.name to it.building }
-        if (roomRows.isNotEmpty() && entries.isEmpty()) {
-            return ZfRowsResult.Failure("空闲教室数据格式异常（教室名称为空），请稍后重试。")
-        }
-        return ZfRowsResult.Data(entries, explicitRows = explicit)
+        return ZfRowsResult.Data(rows.mapNotNull(::rowToEntry).distinctBy { it.name to it.building })
     }
-
-    private fun collectRowObjects(node: JsonElement): List<JsonObject> = when (node) {
-        is JsonArray -> node.filterIsInstance<JsonObject>()
-        is JsonObject -> node.flatMap { (key, value) ->
-            when {
-                key in ROW_CONTAINER_KEYS && value is JsonArray -> value.filterIsInstance<JsonObject>()
-                value is JsonObject || value is JsonArray -> collectRowObjects(value)
-                else -> emptyList()
-            }
-        }
-        else -> emptyList()
-    }
-
-    private val ROW_CONTAINER_KEYS = setOf("rows", "items", "data", "list", "records", "datas")
 
     private fun rowToEntry(row: JsonObject): RoomEntry? {
         val name = row.textOf(*ROOM_NAME_KEYS) ?: return null

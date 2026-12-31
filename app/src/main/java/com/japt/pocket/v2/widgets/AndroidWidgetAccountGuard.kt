@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.widgets
 
 import android.content.Context
+import android.app.NotificationManager
+import com.japt.pocket.v2.data.prefs.NotificationCategory
 import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.widget.WidgetAccountGuard
 import com.japt.pocket.v2.data.widget.WidgetSessionState
@@ -22,6 +24,13 @@ class AndroidWidgetAccountGuard @Inject constructor(
             snapshotStore.clearForAccountChangeLocked()
             ClassReminderScheduler(context).clearForAccountChange()
             ExamReminderScheduler(context).cancelAll()
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)?.let { manager ->
+                    val channels = setOf(NotificationCategory.CLASS.channelId, NotificationCategory.EXAM.channelId)
+                    manager.activeNotifications.filter { it.notification.channelId in channels }
+                        .forEach { manager.cancel(it.tag, it.id) }
+                }
+            }
             backgroundPollPort.get().clearStateForAccountChange()
             IosWidgetSupport.updateAllWidgets(context)
         }

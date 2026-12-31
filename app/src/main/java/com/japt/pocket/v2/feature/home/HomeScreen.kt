@@ -74,7 +74,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
@@ -130,6 +133,20 @@ internal suspend fun Flow<String?>.consumeAndShowGlobalErrors(
     }
 }
 
+internal fun showHomeAccountHero(state: HomeUiState): Boolean =
+    state.authReady && !state.casConnected && !state.zfConnected
+
+internal fun homeBannerUsesTeaching(state: HomeUiState): Boolean =
+    !state.isOffline && !state.requiresCasLogin && state.syncFailureCategory == null &&
+        state.zfDegradedInfo != null
+
+internal fun homeBannerLoginKind(state: HomeUiState): AuthKind? = when {
+    state.isOffline -> null
+    state.requiresCasLogin || state.syncFailureCategory == SyncFailureCategory.SESSION_EXPIRED -> AuthKind.CAS
+    homeBannerUsesTeaching(state) && state.zfDegradedInfo?.category == SyncFailureCategory.SESSION_EXPIRED -> AuthKind.ZF
+    else -> null
+}
+
 @Composable
 fun HomeScreen(
     onOpenSchedule: () -> Unit,
@@ -157,6 +174,12 @@ fun HomeScreen(
         todayKey = todayKey,
     )
 
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel, lifecycle, isTabActive) {
+        if (isTabActive) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            viewModel.runForegroundTeachingRefresh()
+        }
+    }
     LifecycleResumeEffect(state.casConnected, state.wanxiaoCardConnected, state.electricity?.config?.isConfigured) {
         viewModel.syncClock()
         if (state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true) {
@@ -216,11 +239,8 @@ fun HomeScreen(
             )
         } else {
         HyperPullToRefreshBox(
-            onRefreshJob = {
-                viewModel.syncClock()
-                viewModel.refreshOverview()
-            },
-            enabled = state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true,
+            onRefreshJob = viewModel::refreshHomeData,
+            enabled = state.zfConnected || state.casConnected || state.wanxiaoCardConnected || state.electricity?.config?.isConfigured == true,
             respectStatusBarInsets = true,
             modifier = Modifier
                 .fillMaxSize()
@@ -235,7 +255,7 @@ fun HomeScreen(
                     start = AppSpacing.ScreenHorizontal,
                     end = AppSpacing.ScreenHorizontal,
                     top = AppSpacing.PageTop,
-                    bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current,
+                    bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current + 24.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
             ) {
@@ -252,6 +272,7 @@ fun HomeScreen(
                 }
 
                 val visibleSections = state.homeLayout.visibleOrder()
+                val showAccountHero = showHomeAccountHero(state) && HomeSection.HERO_STATUS in visibleSections
                 if (visibleSections.isEmpty()) {
                     item(key = "layout_empty") {
                         PrecisionSurface(
@@ -289,14 +310,14 @@ fun HomeScreen(
                 // 自定义顺序：顶栏固定，其余区块按用户布局排列，隐藏/无数据时不占位。
                 visibleSections.forEach { section ->
                     when (section) {
-                        HomeSection.HERO_STATUS -> if (state.authReady) {
+                        HomeSection.HERO_STATUS -> if (showAccountHero) {
                             item(key = section.key) {
                                 Box(modifier = Modifier.animateItem()) {
                                     HomeHeroWidgetStack(
                                         state = state,
                                         onOpenAcademic = { onOpenDestination(AppDestination.Academic) },
                                         onOpenLogin = onOpenLogin,
-                                        onOpenCampusCard = { onOpenDestination(AppDestination.CampusCard) },
+                                        onOpenCampusCard = { onOpenDestination(AppDestination.YiXiaoyuan) },
                                         onOpenSchedule = onOpenSchedule,
                                     )
                                 }
@@ -318,14 +339,15 @@ fun HomeScreen(
                             }
                         }
 
-                        // 只有“下一节”已提升到顶部堆叠且当前没有正在上的课时，才隐藏旧卡；
-                        // 正在上课、未登录和空课表状态仍由下方 LiveClassHeroCard 完整承接。
+                        // 未登录且无本地课表时不再重复展示「连接教务查看今日课程」卡，由顶部 Hero 主登录卡统一承接。
                         HomeSection.CLASS_FOCUS -> if (
-                            keepLegacyClassFocusCard(
+                            showClassFocusCard &&
+                            (!showAccountHero || keepLegacyClassFocusCard(
                                 focus = state.courseFocus,
                                 authReady = state.authReady,
-                                showByPolicy = showClassFocusCard,
-                            )
+                                showByPolicy = true,
+                            )) &&
+                            (state.casConnected || state.zfConnected || state.courseFocus.hasAnyCourseInSemester)
                         ) {
                             item(key = section.key) {
                                 Box(modifier = Modifier.animateItem()) {
@@ -336,7 +358,7 @@ fun HomeScreen(
                                         onDismissEmptyCard = viewModel::dismissEmptyCourseCard,
                                         onOpenSchedule = onOpenSchedule,
                                         onOpenFreeRoom = { onOpenDestination(AppDestination.FreeRoom) },
-                                        onOpenLogin = { onOpenLogin(if (!state.casConnected) AuthKind.CAS else AuthKind.ZF) },
+                                        onOpenLogin = { onOpenLogin(AuthKind.ZF) },
                                     )
                                 }
                             }
@@ -354,31 +376,27 @@ fun HomeScreen(
                             }
                         }
 
-                        HomeSection.METRICS_STRIP -> item(key = section.key) {
-                            Box(modifier = Modifier.animateItem()) {
-                                CampusMetricsStrip(
-                                    balance = if (state.campusCardModuleEnabled) state.effectiveCardBalance else null,
-                                    isWanxiaoBalance = state.campusCardModuleEnabled && state.wanxiaoCard != null,
-                                    borrowed = state.overview.borrowedBooks,
-                                    todayClassCount = state.courseFocus.totalTodayCount,
-                                    remainingClassCount = state.courseFocus.remainingCount,
-                                    updatedAtMillis = maxOf(state.overviewUpdatedAt, state.wanxiaoCardUpdatedAt),
-                                    onOpenCard = {
-                                        if (state.campusCardModuleEnabled) {
-                                            onOpenDestination(AppDestination.CampusCard)
-                                        } else {
-                                            onOpenDestination(AppDestination.PrivacySecurity)
-                                        }
-                                    },
-                                    onOpenLibrary = { onOpenDestination(AppDestination.Library) },
-                                    onOpenSchedule = onOpenSchedule,
-                                )
+                        HomeSection.METRICS_STRIP -> {
+                            val balance = state.effectiveCardBalance.takeIf { state.campusCardModuleEnabled }
+                            val borrowed = state.overview.borrowedBooks
+                            if (hasHomeMetrics(balance, borrowed)) {
+                                item(key = section.key) {
+                                    Box(modifier = Modifier.animateItem()) {
+                                        CampusMetricsStrip(
+                                            balance = balance,
+                                            borrowed = borrowed,
+                                            onOpenCard = { onOpenDestination(AppDestination.YiXiaoyuan) },
+                                            onOpenLibrary = { onOpenDestination(AppDestination.Library) },
+                                        )
+                                    }
+                                }
                             }
                         }
 
                         HomeSection.OVERVIEW_STALE_BANNER -> if (
                             state.isOffline ||
                             state.zfDegradedInfo != null ||
+                            (state.requiresCasLogin && !showAccountHero) ||
                             (state.overviewStale && !state.requiresCasLogin && (state.overview.hasAnyData || state.overviewFailures.isNotEmpty()))
                         ) {
                             item(key = section.key) {
@@ -386,8 +404,11 @@ fun HomeScreen(
                                 val lastCompleteAt = state.overviewUpdatedAt
                                 val zfDegraded = state.zfDegradedInfo
                                 val syncCat = state.syncFailureCategory
+                                val teachingFailure = homeBannerUsesTeaching(state)
+                                val loginKind = homeBannerLoginKind(state)
                                 val category = when {
                                     state.isOffline -> SyncFailureCategory.NETWORK
+                                    state.requiresCasLogin -> SyncFailureCategory.SESSION_EXPIRED
                                     syncCat != null -> syncCat
                                     zfDegraded != null -> zfDegraded.category
                                     else -> SyncFailureCategory.UNKNOWN
@@ -405,7 +426,7 @@ fun HomeScreen(
                                     isDark -> Color(0xFFFDBA74)
                                     else -> Color(0xFF9A3412)
                                 }
-                                val canRetryFailedOnly = state.overviewPartial &&
+                                val canRetryFailedOnly = !teachingFailure && state.overviewPartial &&
                                     state.overviewFailures.isNotEmpty() &&
                                     category != SyncFailureCategory.SESSION_EXPIRED &&
                                     !state.isOffline
@@ -432,7 +453,9 @@ fun HomeScreen(
                                                 contentColor = bannerContent,
                                             )
                                             Text(
-                                                text = if (lastCompleteAt > 0L) {
+                                                text = if (teachingFailure) {
+                                                    "教务同步未完成"
+                                                } else if (lastCompleteAt > 0L) {
                                                     "上次完整更新：${RelativeTime.formatAge(lastCompleteAt)}"
                                                 } else {
                                                     "尚无完整更新"
@@ -448,8 +471,8 @@ fun HomeScreen(
                                                     .clip(RoundedCornerShape(AppRadii.Fine))
                                                     .clickable {
                                                         when {
-                                                            category == SyncFailureCategory.SESSION_EXPIRED ->
-                                                                onOpenLogin(AuthKind.CAS)
+                                                            loginKind != null -> onOpenLogin(loginKind)
+                                                            teachingFailure -> viewModel.refreshTeaching(force = true)
                                                             canRetryFailedOnly ->
                                                                 viewModel.retryFailedOverviewSources()
                                                             else ->
@@ -460,7 +483,7 @@ fun HomeScreen(
                                             ) {
                                                 Text(
                                                     text = when {
-                                                        category == SyncFailureCategory.SESSION_EXPIRED -> "去重登"
+                                                        loginKind != null -> "去重登"
                                                         canRetryFailedOnly -> "仅重试失败项"
                                                         else -> "刷新"
                                                     },
@@ -472,7 +495,9 @@ fun HomeScreen(
                                         }
                                         val headline = when {
                                             state.isOffline -> "当前处于离线状态，正在展示上次缓存快照"
-                                            zfDegraded != null -> "教务接口暂不可用（${zfDegraded.labelZh}），本地课表与已缓存成绩仍可离线查看"
+                                            loginKind == AuthKind.CAS -> "统一认证已过期，重新登录后更新"
+                                            loginKind == AuthKind.ZF -> "教务登录已过期，重新连接教务账号"
+                                            teachingFailure && zfDegraded != null -> "教务接口暂不可用（${zfDegraded.labelZh}），本地课表与已缓存成绩仍可离线查看"
                                             !state.overview.hasAnyData -> "${category.labelZh}：${category.actionHint}"
                                             state.overviewPartial -> "部分数据未更新（${category.labelZh}），已保留上次内容"
                                             else -> "当前展示上次离线快照（${category.labelZh}）"
@@ -496,7 +521,10 @@ fun HomeScreen(
                             }
                         }
 
-                        HomeSection.ELECTRICITY_STRIP -> if (state.campusCardModuleEnabled) {
+                        HomeSection.ELECTRICITY_STRIP -> if (
+                            com.japt.pocket.v2.core.config.SchoolConfig.ENABLE_ELECTRICITY &&
+                            state.campusCardModuleEnabled
+                        ) {
                             state.electricity?.takeIf { it.latest != null }?.let { elecSnap ->
                                 item(key = section.key) {
                                     Box(modifier = Modifier.animateItem()) {
@@ -586,6 +614,34 @@ fun HomeScreen(
     }
 }
 
+/**
+ * Combine week and total only within the same source; a portal week by itself
+ * must never inherit a total from a locally selected semester.
+ */
+internal fun homeWeekLabel(state: HomeUiState): String? {
+    fun format(source: String, week: Int, total: Int?): String =
+        if (total != null && total in week..40) "$source · 第 $week/$total 周" else "$source · 第 $week 周"
+
+    val portal = state.overview.academicCalendar
+    val portalWeek = portal?.week?.takeIf { it in 1..40 }
+    val portalCurrent = state.casConnected && !state.requiresCasLogin && !state.overviewStale && !state.isOffline
+    if (portalWeek != null && portalCurrent) {
+        return format("门户", portalWeek, portal?.totalWeeks)
+    }
+    val today = CampusTime.todayAt(state.clockTickMillis)
+    state.zfCalendar?.let { calendar ->
+        val start = calendar.startLocalDate()
+        val end = calendar.endLocalDate()
+        if (start != null && end != null && today >= start && today <= end && calendar.totalWeeks in 1..40) {
+            return format("教务校历", calendar.currentWeek(today), calendar.totalWeeks)
+        }
+    }
+    if (portalWeek != null) return format("门户缓存", portalWeek, portal?.totalWeeks)
+    val local = state.courseFocus
+    return local.localWeek.takeIf { it in 1..40 && local.hasAnyCourseInSemester }
+        ?.let { format("本地课表", it, local.totalWeeks) }
+}
+
 @Composable
 private fun MinimalTodayHeader(
     state: HomeUiState,
@@ -621,6 +677,13 @@ private fun MinimalTodayHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            homeWeekLabel(state)?.let { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
 
         Row(
@@ -740,12 +803,7 @@ internal fun CampusHeroStatusCard(
         ?: state.overview.profile?.displayName?.takeIf { it.isNotBlank() && it != "同学" }
     val studentId = prof?.studentId?.takeIf { it.isNotBlank() }
         ?: state.overview.profile?.userId?.takeIf { it.isNotBlank() }
-    val weekNum = state.zfCalendar?.currentWeek()?.takeIf { it > 0 }
-        ?: state.overview.academicCalendar?.week?.takeIf { it > 0 }
-        ?: state.courseFocus.localWeek.takeIf { it > 0 }
-    val totalWeeks = state.zfCalendar?.totalWeeks?.takeIf { it > 0 }
-        ?: state.overview.academicCalendar?.totalWeeks?.takeIf { it > 0 }
-        ?: state.courseFocus.totalWeeks
+
 
     val statusTitle = when {
         state.requiresCasLogin -> "登录已过期"
@@ -764,14 +822,7 @@ internal fun CampusHeroStatusCard(
             prof?.college?.takeIf { it.isNotBlank() }?.let(::add)
         }.joinToString(" · ").ifBlank { "校园数据已就绪" }
     }
-    val secondaryLine = if (coreHealthy) {
-        buildList {
-            prof?.major?.takeIf { it.isNotBlank() }?.let(::add)
-            if (weekNum != null) add("第 $weekNum/$totalWeeks 周")
-        }.joinToString(" · ")
-    } else {
-        if (weekNum != null) "第 $weekNum/$totalWeeks 周" else ""
-    }
+    val secondaryLine = if (coreHealthy) prof?.major.orEmpty() else ""
 
     val heroAction: () -> Unit = {
         when {
@@ -1315,80 +1366,41 @@ private fun CountdownHighlightStrip(
     }
 }
 
+internal fun hasHomeMetrics(balance: Double?, borrowed: Int?): Boolean =
+    balance?.isFinite() == true || (borrowed ?: 0) > 0
+
 @Composable
 private fun CampusMetricsStrip(
     balance: Double?,
-    isWanxiaoBalance: Boolean,
     borrowed: Int?,
-    todayClassCount: Int,
-    remainingClassCount: Int,
-    updatedAtMillis: Long,
     onOpenCard: () -> Unit,
     onOpenLibrary: () -> Unit,
-    onOpenSchedule: () -> Unit,
 ) {
     PrecisionSurface(
         shape = MaterialTheme.shapes.large,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(AppSpacing.CardPadding)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "校园概览",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                )
-                if (updatedAtMillis > 0L) {
-                    Text(
-                        text = RelativeTime.formatAge(updatedAtMillis),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(AppSpacing.CardPadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (balance != null && balance.isFinite()) {
                 MetricColumn(
                     icon = AppIcons.CreditCard,
-                    label = if (isWanxiaoBalance) "校园卡余额" else "一卡通余额",
-                    value = balance?.let { "¥%.2f".format(it) } ?: "—",
+                    label = "校园卡余额",
+                    value = "¥%.2f".format(balance),
                     accent = MaterialTheme.colorScheme.primary,
                     onClick = onOpenCard,
                     modifier = Modifier.weight(1f),
                 )
-                Box(
-                    modifier = Modifier
-                        .width(0.75.dp)
-                        .height(34.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                )
+            }
+            if (borrowed != null && borrowed > 0) {
                 MetricColumn(
                     icon = AppIcons.MenuBook,
                     label = "在借图书",
-                    value = borrowed?.let { "$it 本" } ?: "—",
+                    value = "$borrowed 本",
                     accent = MaterialTheme.colorScheme.onSurface,
                     onClick = onOpenLibrary,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    modifier = Modifier
-                        .width(0.75.dp)
-                        .height(34.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                )
-                MetricColumn(
-                    icon = AppIcons.CalendarMonthFilled,
-                    label = if (todayClassCount > 0) "今日剩余" else "今日课程",
-                    value = if (todayClassCount > 0) "$remainingClassCount/$todayClassCount 节" else "0 节",
-                    accent = MaterialTheme.colorScheme.onSurface,
-                    onClick = onOpenSchedule,
                     modifier = Modifier.weight(1f),
                 )
             }

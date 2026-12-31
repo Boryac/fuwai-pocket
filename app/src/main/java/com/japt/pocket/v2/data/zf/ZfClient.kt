@@ -5,8 +5,10 @@ import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.json.AppJson
 import com.japt.pocket.v2.core.network.AppUserAgent
+import com.japt.pocket.v2.core.network.NetworkClientFactory
 import com.japt.pocket.v2.core.network.ZfHttp
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.auth.ZfAuthParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -21,6 +23,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -34,6 +37,29 @@ class ZfClient @Inject constructor(
     /** 已完成探活/请求验证的会话版本；-1 表示尚未确认。 */
     @Volatile
     private var syncedZfVersion = -1L
+
+    private fun sessionClient(): OkHttpClient {
+        val jar = authSession.authorizedZfCookies() ?: return http
+        check(com.japt.pocket.v2.BuildConfig.DEBUG)
+        val builder = http.newBuilder().cookieJar(jar).followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
+        builder.interceptors().clear()
+        // The explicitly authorised debug transport has its own exact-origin/path guard and no redirects.
+        builder.networkInterceptors().removeAll { it is NetworkClientFactory.ZfSecureOriginInterceptor }
+        builder.addInterceptor { chain -> jar.bindRequestGeneration { chain.proceed(chain.request()) } }
+        return builder.addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            if (authSession.authorizedZfCookies() !== jar || !url.isHttps || url.host != "jw.fzfu.edu.cn" ||
+                url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+                !url.encodedPath.startsWith("/jwglxt/") || url.queryParameter("ticket") != null) {
+                throw IOException("教务会话或请求地址已变化")
+            }
+            val outgoing = request.newBuilder().url(url.newBuilder().scheme("http").port(80).build())
+            request.header("Referer")?.let { outgoing.header("Referer", it.replaceFirst("https:", "http:")) }
+            if (request.header("Origin") != null) outgoing.header("Origin", SchoolConfig.ZF_ORIGIN)
+            chain.proceed(outgoing.build())
+        }.build()
+    }
 
     fun resetSessionFlag() {
         syncedZfVersion = -1L
@@ -60,12 +86,19 @@ class ZfClient @Inject constructor(
         jxl: String = "",
         xqhId: String = "",
     ): String {
-        val weekInt = zc.toIntOrNull()?.coerceIn(1, 30) ?: 1
-        val sectionInts = jcdm.split(',').mapNotNull { it.trim().toIntOrNull() }.filter { it in 1..20 }
+        if (!xnm.matches(Regex("[0-9]{4}")) || xqm !in setOf("3", "12", "16")) {
+            throw AppError.Parse("学校当前学期尚未确认")
+        }
+        val weekInt = zc.toIntOrNull()?.takeIf { it in 1..30 }
+            ?: throw AppError.Parse("查询周次无效")
+        if (xqj.toIntOrNull()?.let { it in 1..7 } != true) throw AppError.Parse("查询星期无效")
+        val sectionInts = jcdm.split(',').map {
+            it.trim().toIntOrNull()?.takeIf { section -> section in 1..20 }
+                ?: throw AppError.Parse("查询节次无效")
+        }
         val zcdMask = (1L shl (weekInt - 1)).toString()
-        val jcdMask = sectionInts.distinct().sumOf { 1L shl (it - 1) }.coerceAtLeast(1L).toString()
+        val jcdMask = sectionInts.distinct().sumOf { 1L shl (it - 1) }.toString()
 
-        // 优先走新版正方空闲教室（cdjy_cxKxcdlb.html?doType=query，使用周次/节次位掩码，支持校区与楼宇服务端筛选）
         val modernFields = linkedMapOf(
             "fwzt" to "cx",
             "xqh_id" to xqhId,
@@ -92,42 +125,19 @@ class ZfClient @Inject constructor(
             "time" to "0",
             "gnmkdm" to SchoolConfig.ZF_FREE_ROOM_GNMKDM,
         )
-        val modern = runCatching {
-            postWithSessionRetry(
+        val epoch = authSession.zfAccountEpoch.value
+        return collectRoomPages { page ->
+            if (authSession.zfAccountEpoch.value != epoch) throw AppError.ReLoginRequired("教务账号已切换")
+            val raw = postWithSessionRetry(
                 endpoint = SchoolConfig.ZF_FREE_ROOM_PATH,
                 gnmkdm = SchoolConfig.ZF_FREE_ROOM_GNMKDM,
                 referer = SchoolConfig.ZF_FREE_ROOM_URL,
-                fields = modernFields,
+                fields = modernFields + ("queryModel.currentPage" to page.toString()),
                 extraQuery = "doType=query",
             )
+            if (authSession.zfAccountEpoch.value != epoch) throw AppError.ReLoginRequired("教务账号已切换")
+            validateRowsJson(raw, "空闲教室")
         }
-        modern.onSuccess { body ->
-            val trimmed = body.trimStart()
-            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-                return validateRowsJson(body, "空闲教室")
-            }
-        }
-        val modernErr = modern.exceptionOrNull()
-        if (modernErr is AppError.ReLoginRequired || modernErr is AppError.Network) throw modernErr
-
-        // 旧版正方兜底端点
-        val legacyFields = linkedMapOf(
-            "xnm" to xnm,
-            "xqm" to xqm,
-            "zc" to zc,
-            "xqj" to xqj,
-            "jcdm" to jcdm,
-            "jxl" to jxl,
-            "gnmkdm" to SchoolConfig.ZF_FREE_ROOM_GNMKDM,
-        )
-        val legacyRaw = postWithSessionRetry(
-            endpoint = "/cdjy/cdjy_cxJas.html",
-            gnmkdm = SchoolConfig.ZF_FREE_ROOM_GNMKDM,
-            referer = SchoolConfig.ZF_FREE_ROOM_URL,
-            fields = legacyFields,
-            extraQuery = "doType=query",
-        )
-        return validateRowsJson(legacyRaw, "空闲教室")
     }
 
     suspend fun fetchGrades(xnm: String, xqm: String): String {
@@ -144,26 +154,14 @@ class ZfClient @Inject constructor(
             "time" to "0",
             "gnmkdm" to SchoolConfig.ZF_GRADE_GNMKDM,
         )
-        val endpoints = listOf(SchoolConfig.ZF_GRADE_PATH, "/cjcx/cjcx_cxXsgrcj.html")
-        var lastError: AppError? = null
-        for (ep in endpoints) {
-            try {
-                val raw = postWithSessionRetry(
-                    endpoint = ep,
-                    gnmkdm = SchoolConfig.ZF_GRADE_GNMKDM,
-                    referer = SchoolConfig.ZF_GRADE_URL,
-                    fields = fields,
-                    extraQuery = "doType=query",
-                )
-                return validateRowsJson(raw, "成绩")
-            } catch (e: AppError.Parse) {
-                lastError = e
-            } catch (e: AppError.Business) {
-                if (ZfResponseChecks.isPermissionDeniedMessage(e.message.orEmpty())) throw e
-                lastError = e
-            }
-        }
-        throw lastError ?: AppError.Parse("成绩接口未返回有效数据")
+        val raw = postWithSessionRetry(
+            endpoint = SchoolConfig.ZF_GRADE_PATH,
+            gnmkdm = SchoolConfig.ZF_GRADE_GNMKDM,
+            referer = SchoolConfig.ZF_GRADE_URL,
+            fields = fields,
+            extraQuery = "doType=query",
+        )
+        return validateRowsJson(raw, "成绩")
     }
 
     suspend fun fetchExams(xnm: String, xqm: String): String {
@@ -189,6 +187,15 @@ class ZfClient @Inject constructor(
         return validateRowsJson(raw, "考试")
     }
 
+    /** Read the authenticated exam page itself; do not use a ticket-bearing link or infer term from local state. */
+    suspend fun fetchExamActiveTerm(): Pair<String, String>? {
+        val html = fetchAuthorizedPageHtml(SchoolConfig.ZF_EXAM_URL, probeUrl = SchoolConfig.ZF_HOME_URL)
+        html?.let(ZfExamParser::parseSelectedExamTerm)?.let { return it }
+        // 部分考试页面不指定默认学期，只采用同一教务会话中课表页明确选中的学期。
+        val schedule = fetchAuthorizedPageHtml(SchoolConfig.ZF_SCHEDULE_URL) ?: return null
+        return ZfExamParser.parseSelectedExamTerm(schedule)
+    }
+
     suspend fun fetchGradePageHtml(): String? = fetchAuthorizedPageHtml(SchoolConfig.ZF_GRADE_URL)
 
     /** 从正方课表入口页解析学校当前默认选中的学年/学期（如 2026 / 3）。 */
@@ -211,12 +218,14 @@ class ZfClient @Inject constructor(
 
     /** 从正方 `N2155` 空闲教室页解析学校真实校区与 25 栋楼宇代码清单。 */
     suspend fun fetchRoomFilterOptions(): ZfRoomFilterOptions {
-        val html = fetchAuthorizedPageHtml(SchoolConfig.ZF_FREE_ROOM_URL) ?: return ZfRoomFilterOptions()
+        val html = fetchAuthorizedPageHtml(SchoolConfig.ZF_FREE_ROOM_URL)
+            ?: throw AppError.Parse("学校教室筛选页暂不可用")
         return ZfAcademicParser.parseRoomOptionsHtml(html)
     }
 
     /** 读取官方教室预约申请表（N211205）中的当前学期、校区、申请人及表单默认值；结果仅驻留内存。 */
     suspend fun fetchClassroomBookingContext(): ZfClassroomBookingContext {
+        if (!FreeRoomRepository.BOOKING_VERIFIED_FOR_SCHOOL) throw AppError.Business("学校学生教室预约权限尚未确认")
         val html = fetchAuthorizedPageHtml(SchoolConfig.ZF_CLASSROOM_BOOKING_URL)
             ?: throw AppError.Parse("无法读取教室预约页，请重新连接教务系统后再试")
         return ZfClassroomBookingParser.parseContext(html)
@@ -231,6 +240,7 @@ class ZfClient @Inject constructor(
         context: ZfClassroomBookingContext,
         request: ZfClassroomBookingRequest,
     ): String {
+        if (!FreeRoomRepository.BOOKING_VERIFIED_FOR_SCHOOL) throw AppError.Business("学校学生教室预约权限尚未确认")
         val fields = try {
             ZfClassroomBookingParser.buildSubmitFields(context, request)
         } catch (e: IllegalArgumentException) {
@@ -340,9 +350,6 @@ class ZfClient @Inject constructor(
             fields = fields,
             extraQuery = "doType=query",
         )
-        val trimmed = raw.trim()
-        // N105505 在“无预警”时真实返回空体或字面量 null；这是合法空集合，不是解析失败。
-        if (trimmed.isEmpty() || trimmed == "null") return emptyList()
         validateRowsJson(raw, "学业预警")
         return ZfAcademicParser.parseAcademicWarnings(raw)
     }
@@ -366,14 +373,7 @@ class ZfClient @Inject constructor(
             throw AppError.Business(msg)
         }
         if (!hasRows && !ZfResponseChecks.totalIsZero(root)) {
-            val detail = when (root) {
-                is JsonObject -> "keys=[${root.keys.take(12).joinToString(",")}]"
-                is JsonPrimitive -> {
-                    val sample = root.content.replace(Regex("\\d{6,}"), "***").take(160)
-                    "primitive(isString=${root.isString},len=${root.content.length},sample=$sample)"
-                }
-                else -> "type=${root::class.simpleName.orEmpty()}"
-            }
+            val detail = zfResponseDiagnosticShape(root)
             AppDiagnosticLog.warn("ZfClient", "$label 响应缺少数据行容器 $detail")
             throw AppError.Parse("$label 接口响应缺少数据行容器")
         }
@@ -398,25 +398,42 @@ class ZfClient @Inject constructor(
         }.getOrNull()
     }
 
-    private suspend fun fetchAuthorizedPageHtml(url: String): String? = runCatching {
-        ensureSession(force = false, probeUrl = url)
-        withContext(Dispatchers.IO) {
-            http.newCall(
-                Request.Builder()
-                    .url(url)
-                    .header("User-Agent", uaHolder.resolveOrFallback())
-                    .header("Referer", SchoolConfig.ZF_HOME_URL)
-                    .get()
-                    .build(),
-            ).execute().use { resp ->
-                if (resp.request.url.toString().contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) {
-                    null
-                } else {
-                    resp.body?.string()?.takeIf { it.length >= 200 }
+    private suspend fun fetchAuthorizedPageHtml(
+        url: String,
+        probeUrl: String = SchoolConfig.ZF_SCHEDULE_URL,
+    ): String? {
+        requireHttpsZfUrl(url)
+        // Probe a known authenticated page first, not an optional module that may deny access.
+        val version = ensureSession(force = false, probeUrl = probeUrl)
+        return withContext(Dispatchers.IO) {
+            try {
+                sessionClient().newCall(
+                    Request.Builder()
+                        .url(url)
+                        .header("User-Agent", uaHolder.resolveOrFallback())
+                        .header("Referer", SchoolConfig.ZF_HOME_URL)
+                        .get()
+                        .build(),
+                ).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    requireVersion(version)
+                    val login = resp.requiresLogin(body)
+                    if (login) {
+                        authSession.markZfSessionLost(version)
+                        throw AppError.ReLoginRequired("教务会话已失效，请重新连接")
+                    }
+                    if (resp.code == 403 || resp.code == 910) {
+                        throw AppError.Business("学校暂未确认该教务功能的查询权限")
+                    }
+                    if (!resp.isSuccessful) throw AppError.Server(resp.code, "教务页面暂不可用")
+                    if (body.isBlank()) throw AppError.Parse("教务页面返回空内容")
+                    body
                 }
+            } catch (e: IOException) {
+                throw AppError.Network("无法连接教务系统，请检查网络", e)
             }
         }
-    }.getOrNull()
+    }
 
     private suspend fun postWithSessionRetry(
         endpoint: String,
@@ -426,39 +443,64 @@ class ZfClient @Inject constructor(
         extraQuery: String = "",
         asMultipart: Boolean = false,
     ): String {
+        val owner = authSession.currentZfAccountEpoch()
+        suspend fun query(version: Long): Pair<Int, String> {
+            requireOwner(owner)
+            requireVersion(version)
+            val response = postForm(endpoint, gnmkdm, referer, fields, extraQuery, asMultipart)
+            requireOwner(owner)
+            requireVersion(version)
+            return response
+        }
         val requestVersion = ensureSession(force = false, probeUrl = referer)
-        val (code1, body1) = postForm(endpoint, gnmkdm, referer, fields, extraQuery, asMultipart)
-        if (code1 == 910) {
-            throw AppError.Server(910, "学校教务系统未对学生端开放该功能权限")
-        }
-        if (!isSessionReject(code1, body1)) {
-            authSession.markZfSessionAlive(requestVersion)
-            return body1
-        }
-        // 首次被拒时先尝试无感静默重登（若已开启硬件加密凭据保活），彻底消除 20-30 分钟掉登
+        val (code1, body1) = query(requestVersion)
+        if (acceptQuery(code1, body1, requestVersion)) return body1
+
+        // 只有明确登录拒绝才续签。权限不足和上游故障不得清除有效会话。
         authSession.trySilentReloginZf()
-        // 上面已完成一次续签尝试（CAS 票据优先，本地密码兜底）；这里只重新探测，不重复静默尝试
+        requireOwner(owner)
         val retryVersion = ensureSession(force = true, probeUrl = referer, allowSilentRelogin = false)
-        val (code2, body2) = postForm(endpoint, gnmkdm, referer, fields, extraQuery, asMultipart)
-        if (code2 == 910) {
-            throw AppError.Server(910, "学校教务系统未对学生端开放该功能权限")
-        }
-        if (!isSessionReject(code2, body2)) {
-            authSession.markZfSessionAlive(retryVersion)
-            return body2
-        }
+        val (code2, body2) = query(retryVersion)
+        if (acceptQuery(code2, body2, retryVersion)) return body2
         // 只清理本次请求观察到的那一代会话；若期间用户已重新登录，旧请求的 401 不得打断新会话。
         authSession.markZfSessionLost(retryVersion)
         throw AppError.ReLoginRequired("教务会话已失效（HTTP $code2），请重新连接教务系统")
     }
 
-    /**
-     * 精准识别正方真实掉线（不再把 N105505 无预警时的 HTTP 200 空响应误判成掉线踢出！）。
-     */
+    private fun requireOwner(expected: Long) {
+        if (authSession.currentZfAccountEpoch() != expected) throw AppError.Business("教务账号已切换，请重新查询")
+    }
+
+    private fun requireVersion(expected: Long) {
+        if (authSession.zfSessionVersion.value != expected) throw AppError.Business("教务会话已变化，请重新查询")
+    }
+
+    private fun Response.requiresLogin(body: String): Boolean =
+        loginRedirect() || code == 401 || code == 901 ||
+            ((isSuccessful || code == 403) && ZfAuthParser.containsLoginForm(body))
+
+    private fun Response.loginRedirect(): Boolean {
+        val target = if (isRedirect) {
+            val location = header("Location") ?: return false
+            request.url.resolve(location) ?: return false
+        } else request.url
+        return (target.host == "jw.fzfu.edu.cn" && target.encodedPath.endsWith("/" + SchoolConfig.ZF_LOCAL_LOGIN_MARK)) ||
+            (target.host == SchoolConfig.CAS_HOST && target.encodedPath == "/cas/login")
+    }
+
+    private fun acceptQuery(code: Int, body: String, version: Long): Boolean {
+        if (isSessionReject(code, body)) return false
+        if (code == 403 || code == 910) throw AppError.Server(code, "正方拒绝了本次查询，请在教务网页核对该功能")
+        if (code !in 200..299) throw AppError.Server(code, "教务查询暂不可用")
+        authSession.markZfSessionAlive(version)
+        return true
+    }
+
     internal fun isSessionReject(code: Int, body: String): Boolean {
-        if (code == 901 || code == 401 || code == 403) return true
+        if (code == 901 || code == 401) return true
+        if (code !in 200..299 && code != 403) return false
         val t = body.trimStart()
-        if (t.isEmpty()) return code !in 200..299
+        if (t.isEmpty()) return false
         if (body.contains("lyuapServer/login", ignoreCase = true)) return true
         if (t.startsWith("<")) {
             val lower = t.take(1500).lowercase()
@@ -468,7 +510,7 @@ class ZfClient @Inject constructor(
                 lower.contains("会话超时") ||
                 lower.contains("登录超时") ||
                 lower.contains("请重新登录") ||
-                lower.contains("<form")
+                ZfAuthParser.containsLoginForm(t)
         }
         if (t.startsWith("{") && t.length <= 600) {
             val parsed = runCatching { AppJson.Lenient.parseToJsonElement(t) }.getOrNull()
@@ -496,6 +538,9 @@ class ZfClient @Inject constructor(
         extraQuery: String = "",
         asMultipart: Boolean = false,
     ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val prefix = if (extraQuery.isBlank()) "" else "$extraQuery&"
+        val url = "${SchoolConfig.ZF_BASE}$endpoint?$prefix" + "gnmkdm=$gnmkdm"
+        requireHttpsZfUrl(url)
         val form: RequestBody = if (asMultipart) {
             MultipartBody.Builder().setType(MultipartBody.FORM).apply {
                 fields.forEach { (k, v) -> addFormDataPart(k, v) }
@@ -503,18 +548,20 @@ class ZfClient @Inject constructor(
         } else {
             FormBody.Builder().apply { fields.forEach { (k, v) -> add(k, v) } }.build()
         }
-        val prefix = if (extraQuery.isBlank()) "" else "$extraQuery&"
         try {
-            http.newCall(
+            sessionClient().newCall(
                 Request.Builder()
-                    .url("${SchoolConfig.ZF_BASE}$endpoint?$prefix" + "gnmkdm=$gnmkdm")
+                    .url(url)
                     .header("User-Agent", uaHolder.resolveOrFallback())
                     .header("Referer", referer)
                     .header("Origin", ZF_ORIGIN)
                     .header("X-Requested-With", "XMLHttpRequest")
                     .post(form)
                     .build(),
-            ).execute().use { it.code to it.body?.string().orEmpty() }
+            ).execute().use {
+                val code = if (it.loginRedirect()) 401 else it.code
+                code to it.body?.string().orEmpty()
+            }
         } catch (e: IOException) {
             throw AppError.Network("无法连接正方教务系统，请检查网络", e)
         }
@@ -527,62 +574,71 @@ class ZfClient @Inject constructor(
     ): Long {
         val currentVersion = authSession.zfSessionVersion.value
         if (!force && syncedZfVersion == currentVersion) return currentVersion
-        val landedUrl = probeSessionUrl(probeUrl)
-        if (!landedUrl.contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) {
-            val transitioned = authSession.markZfSessionAlive(currentVersion)
-            val verifiedVersion = authSession.zfSessionVersion.value
-            if (verifiedVersion == currentVersion || (transitioned && verifiedVersion == currentVersion + 1L)) {
-                syncedZfVersion = verifiedVersion
-                return verifiedVersion
-            }
-            // 探活期间发生了另一轮登录/退出：不要用旧探活结果标记新会话，交给下一次调用重新确认。
-            syncedZfVersion = -1L
-            return verifiedVersion
+        val owner = authSession.currentZfAccountEpoch()
+        suspend fun probe(version: Long): Long? {
+            requireOwner(owner)
+            val authenticated = probeSession(probeUrl)
+            requireOwner(owner)
+            requireVersion(version)
+            if (!authenticated) return null
+            val transitioned = authSession.markZfSessionAlive(version)
+            val verified = if (transitioned) version + 1L else version
+            requireVersion(verified)
+            syncedZfVersion = verified
+            return verified
         }
-        // 会话确实过期：先尝试后台无感静默重登，成功则再探一次即无缝恢复
+        probe(currentVersion)?.let { return it }
+        var failedVersion = currentVersion
         if (allowSilentRelogin && authSession.trySilentReloginZf()) {
-            val afterReloginVersion = authSession.zfSessionVersion.value
-            val retriedUrl = probeSessionUrl(probeUrl)
-            if (!retriedUrl.contains(SchoolConfig.ZF_LOCAL_LOGIN_MARK, ignoreCase = true)) {
-                val transitioned = authSession.markZfSessionAlive(afterReloginVersion)
-                val verifiedVersion = authSession.zfSessionVersion.value
-                syncedZfVersion = if (
-                    verifiedVersion == afterReloginVersion ||
-                    (transitioned && verifiedVersion == afterReloginVersion + 1L)
-                ) {
-                    verifiedVersion
-                } else {
-                    -1L
-                }
-                return verifiedVersion
-            }
+            failedVersion = authSession.zfSessionVersion.value
+            probe(failedVersion)?.let { return it }
         }
         syncedZfVersion = -1L
-        // 续签尝试失败后版本可能已推进；仅当仍然停留在本次观察到的版本时，才把当前会话标记失效。
-        val latestVersion = authSession.zfSessionVersion.value
-        if (latestVersion != currentVersion && allowSilentRelogin) {
-            // trySilentReloginZf 内部已按代次处理过失效标记；这里不重复清理可能刚建立的新会话。
-        } else {
-            authSession.markZfSessionLost(latestVersion)
-        }
+        authSession.markZfSessionLost(failedVersion)
         throw AppError.ReLoginRequired("教务会话已过期，请重新连接正方教务系统")
     }
 
-    private suspend fun probeSessionUrl(probeUrl: String): String = withContext(Dispatchers.IO) {
+    private suspend fun probeSession(probeUrl: String): Boolean = withContext(Dispatchers.IO) {
+        requireHttpsZfUrl(probeUrl)
         try {
-            http.newCall(
+            sessionClient().newCall(
                 Request.Builder()
                     .url(probeUrl)
                     .header("User-Agent", uaHolder.resolveOrFallback())
                     .header("Referer", SchoolConfig.ZF_HOME_URL)
                     .build(),
-            ).execute().use { it.request.url.toString() }
+            ).execute().use {
+                val body = it.body?.string().orEmpty()
+                when {
+                    it.requiresLogin(body) -> false
+                    !it.isSuccessful -> throw AppError.Server(it.code, "教务探测失败")
+                    body.isBlank() -> throw AppError.Parse("教务验证页面返回空内容")
+                    else -> true
+                }
+            }
         } catch (e: IOException) {
             throw AppError.Network("无法连接正方教务系统，请检查网络", e)
         }
     }
 
     companion object {
-        private const val ZF_ORIGIN = "https://jwxt.japt.com.cn"
+        private val ZF_ORIGIN: String get() = SchoolConfig.ZF_SECURE_ORIGIN
+
+        internal fun requireHttpsZfUrl(url: String) {
+            if (!url.startsWith("https://", ignoreCase = true)) {
+                throw AppError.NotConfigured(
+                    "出于账号与学籍数据安全考虑，已禁止通过明文 HTTP 访问正方教务接口；请使用官方 HTTPS 门户（portal.fzfu.edu.cn/cas）或 WebVPN 访问。",
+                )
+            }
+        }
     }
 }
+
+/** Fixed schema keys only; malformed responses may contain arbitrary personal data. */
+internal fun zfResponseDiagnosticShape(root: JsonElement): String =
+    com.japt.pocket.v2.core.diagnostics.redactedJsonShape(root, ZfResponseChecks.ROW_CONTAINER_KEYS + setOf(
+        "totalResult", "totalCount", "total", "recordsTotal", "totalNum", "totalRows", "count", "totalPage", "totalPages", "currentResult",
+        "message", "msg", "error", "errmsg", "errMsg", "errorMessage", "error_message", "errorMsg",
+        "success", "flag", "status", "result", "code", "status_code", "statusCode", "errcode", "errorCode", "error_code",
+        "page", "queryModel", "kcmc", "cdmc", "cd_id", "kssj", "ksmc", "bfzcj", "zpcj", "jxb_id",
+    ))

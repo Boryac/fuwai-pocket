@@ -107,7 +107,7 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                     } else if (idx == 0 && rich.agendaEntries.isEmpty()) {
                         setViewVisibility(rowId, View.VISIBLE)
                         setTextViewText(titleId, "近期暂无排课")
-                        setTextViewText(metaId, "打开吉通同步最新教务课表")
+                        setTextViewText(metaId, "打开福外口袋同步最新教务课表")
                     } else {
                         setViewVisibility(rowId, View.GONE)
                     }

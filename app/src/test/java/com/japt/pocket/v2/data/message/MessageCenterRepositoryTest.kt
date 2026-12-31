@@ -27,7 +27,7 @@ class MessageCenterRepositoryTest {
         portal: PortalClient,
         cache: EncryptedCacheStore,
         auth: AuthSessionController,
-    ) = MessageCenterRepository(portal, cache, auth)
+    ) = MessageCenterRepository(portal, cache, auth, nativeAvailable = true)
 
     @Test
     fun markAllReadFailureDoesNotTouchLocalUnreadState() = runTest {
@@ -365,7 +365,7 @@ class MessageCenterRepositoryTest {
             )
         } just Runs
 
-        val result = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh(includeAffairCounts = true)
         val snapshot = result.snapshot!!
 
         assertEquals("校内通知", snapshot.messages.single().title)
@@ -439,7 +439,7 @@ class MessageCenterRepositoryTest {
             )
         } just Runs
 
-        val result = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh(includeAffairCounts = true)
 
         assertTrue(result.messagesError is AppError.Server)
         assertTrue(result.messagesError!!.message!!.contains("校内消息服务暂时不可用"))
@@ -473,7 +473,7 @@ class MessageCenterRepositoryTest {
             cache.get(MessageCenterRepository.CACHE_KEY, MessageCenterSnapshot.serializer())
         } returns CachedSnapshot(old, 10L)
 
-        val result = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh(includeAffairCounts = true)
 
         assertEquals(null, result.snapshot)
         assertTrue(result.messagesError is AppError.Server)
@@ -482,6 +482,27 @@ class MessageCenterRepositoryTest {
         coVerify(exactly = 0) {
             cache.put(any<String>(), any(), any<MessageCenterSnapshot>(), any(), any<Long>())
         }
+    }
+
+    @Test
+    fun fuistSkipsAllNativeEndpointsAndLegacyCache() = runTest {
+        val portal = mockk<PortalClient>()
+        val cache = mockk<EncryptedCacheStore>()
+        val auth = mockk<AuthSessionController>()
+        val repo = MessageCenterRepository(portal, cache, auth)
+
+        val result = repo.refresh()
+        assertEquals(null, result.snapshot)
+        assertTrue(result.messagesError is AppError.NotConfigured)
+        assertTrue(result.todosError is AppError.NotConfigured)
+        assertTrue(result.countsError is AppError.NotConfigured)
+        assertTrue(runCatching { repo.fetchMessageDetail(PortalMessageItem("old", "Old")) }.exceptionOrNull() is AppError.NotConfigured)
+        assertTrue(runCatching { repo.markAllMessagesRead() }.exceptionOrNull() is AppError.NotConfigured)
+        assertTrue(runCatching { repo.markTodoRead("old") }.exceptionOrNull() is AppError.NotConfigured)
+        coVerify(exactly = 0) { portal.get(any(), any()) }
+        coVerify(exactly = 0) { portal.post(any(), any()) }
+        coVerify(exactly = 0) { portal.postQuery(any(), any()) }
+        coVerify(exactly = 0) { cache.put(any<String>(), any(), any<MessageCenterSnapshot>(), any(), any<Long>()) }
     }
 
     @Test
@@ -534,7 +555,7 @@ class MessageCenterRepositoryTest {
             )
         } just Runs
 
-        val result = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh(includeAffairCounts = true)
 
         assertTrue(result.messagesError is AppError.Server)
         assertFalse(result.messagesError is AppError.ReLoginRequired)
@@ -615,7 +636,7 @@ class MessageCenterRepositoryTest {
             )
         } just Runs
 
-        val result = repo(portal, cache, auth).refresh()
+        val result = repo(portal, cache, auth).refresh(includeAffairCounts = true)
 
         assertEquals(null, result.todosError)
         assertEquals(listOf("请假审批待办"), result.snapshot!!.todos.map { it.title })

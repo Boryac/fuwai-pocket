@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.data.bus
 
 import com.japt.pocket.v2.core.network.WebHttp
+import com.japt.pocket.v2.core.network.publicTrafficClient
+import com.japt.pocket.v2.core.network.readBoundedPublicTrafficText
 import com.japt.pocket.v2.domain.traffic.BusCity
 import com.japt.pocket.v2.domain.traffic.BusLine
 import com.japt.pocket.v2.domain.traffic.BusLineDetail
@@ -31,6 +33,7 @@ import kotlin.coroutines.resumeWithException
 class BusRepository @Inject constructor(
     @WebHttp private val client: OkHttpClient,
 ) : BusQueryGateway {
+    private val publicClient by lazy { client.publicTrafficClient("web.chelaile.net.cn") }
     private val anonymousId = "browser_${UUID.randomUUID().toString().replace("-", "").take(20)}"
 
     override suspend fun loadCities(): List<BusCity> = request(
@@ -187,7 +190,7 @@ class BusRepository @Inject constructor(
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
             .get().build()
         return suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = publicClient.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -205,7 +208,7 @@ class BusRepository @Inject constructor(
                             if (!response.isSuccessful) {
                                 throw BusQueryException("公交服务暂不可用（HTTP ${response.code}）")
                             }
-                            val body = response.body?.string().orEmpty()
+                            val body = readBoundedPublicTrafficText(response.body)
                             if (body.isBlank()) throw BusQueryException("公交服务返回空数据")
                             val parsed = parse(body)
                             if (continuation.isActive) continuation.resume(parsed)

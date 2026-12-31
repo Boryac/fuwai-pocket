@@ -11,18 +11,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -38,11 +37,12 @@ import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppSpacing
-import com.japt.pocket.v2.core.designsystem.BentoCard
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
 import com.japt.pocket.v2.core.designsystem.MorphIcon
+import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.auth.AuthSessionController
@@ -111,8 +111,8 @@ class AccountCenterViewModel @Inject constructor(
                 subtitle = when {
                     casOk && !info.casAccountHint.isNullOrBlank() ->
                         "学号 ${info.casAccountHint}" + if (info.hasSavedCredentials) " · 自动续期已开启" else ""
-                    casOk -> "已连接门户、图书馆、办事大厅与后勤"
-                    else -> "未连接，登录后解锁门户、请假与图书馆"
+                    casOk -> "已连接门户、办事大厅与图书馆"
+                    else -> "未登录 · 门户、办事大厅与图书馆"
                 },
                 statusText = if (casOk) "已连接" else "未登录",
                 connected = casOk,
@@ -122,7 +122,7 @@ class AccountCenterViewModel @Inject constructor(
             ),
             AccountCenterItem(
                 id = "zf",
-                title = "方正教务系统",
+                title = "正方教务系统",
                 subtitle = when {
                     zfOk && !info.zfAccountHint.isNullOrBlank() ->
                         "学号 ${info.zfAccountHint}" + if (info.hasSavedCredentials) " · 已加密托管" else ""
@@ -136,34 +136,29 @@ class AccountCenterViewModel @Inject constructor(
             ),
             AccountCenterItem(
                 id = "wanxiao",
-                title = "完美校园（校园卡 / 吉职码 / 电费）",
+                title = "校园卡 / 福外码",
                 subtitle = when {
                     wxConnected && wxPhone.isNotBlank() ->
                         "手机 ${CampusCodeProtocol.maskMobile(wxPhone)}" + if (wxAutoRenew) " · 自动保持登录" else " · 短信会话"
-                    wxConnected -> "已连接校园卡余额、动态吉职码与宿舍电费"
-                    else -> "未绑定，绑定后可使用实时校园卡与吉职码"
+                    wxConnected -> "已连接校园卡余额与动态福外码"
+                    else -> "福外官方通道为「福州外语外贸学院服务号 → 校付宝」（微信内打开）"
                 },
-                statusText = if (wxConnected) "已连接" else "未绑定",
+                statusText = if (wxConnected) "已连接" else "微信通道",
                 connected = wxConnected,
                 icon = AppIcons.QrCode,
-                destination = AppDestination.CampusCard,
+                destination = AppDestination.YiXiaoyuan,
             ),
         )
 
         val life = listOf(
             AccountCenterItem(
-                id = "qzxy",
-                title = "趣智热水",
-                subtitle = if (qzSession.isLoggedIn) {
-                    val phone = qzSession.telephone.takeIf { it.isNotBlank() }?.let(CampusCodeProtocol::maskMobile)
-                    if (phone != null) "手机 $phone · 已就绪" else "已连接宿舍热水器控制"
-                } else {
-                    "未登录，按需在趣智热水页绑定"
-                },
-                statusText = if (qzSession.isLoggedIn) "已连接" else "未登录",
-                connected = qzSession.isLoggedIn,
-                icon = AppIcons.Shower,
-                destination = AppDestination.QzxyWater,
+                id = "xiaoyi",
+                title = "小依洗衣",
+                subtitle = "宿舍共享云洗衣 · 官方 App / 微信小程序通道",
+                statusText = "快捷入口",
+                connected = false,
+                icon = AppIcons.LocalLaundry,
+                destination = AppDestination.Xiaoyi,
             ),
             AccountCenterItem(
                 id = "qiekj",
@@ -175,19 +170,10 @@ class AccountCenterViewModel @Inject constructor(
                 destination = AppDestination.QiekjLife,
             ),
             AccountCenterItem(
-                id = "charging",
-                title = "闪开充电",
-                subtitle = if (chargingOk) "已连接实时充电状态查询" else "未登录，按需在闪开充电页绑定",
-                statusText = if (chargingOk) "已连接" else "未登录",
-                connected = chargingOk,
-                icon = AppIcons.Plug,
-                destination = AppDestination.Charging,
-            ),
-            AccountCenterItem(
                 id = "parcel",
                 title = "个人快递（拼多多 / 淘宝 / 京东 / 顺丰）",
                 subtitle = if (parcelHasData) {
-                    "已有同步快照（待取 ${parcelSnap?.waitingCount ?: 0} 件），点击管理各平台授权"
+                    "已有同步快照（待取 ${parcelSnap.waitingCount} 件），点击管理各平台授权"
                 } else {
                     "独立第三方账号，不与校园账号混用"
                 },
@@ -227,14 +213,18 @@ fun AccountCenterScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
-                title = { Text("账号中心", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "账号中心",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     AppleGlassBackButton(onBack)
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = appScaffoldContainerColor(),
-                    scrolledContainerColor = appScaffoldContainerColor(),
-                ),
+                colors = appTopBarColors(),
             )
         },
     ) { padding ->
@@ -251,8 +241,17 @@ fun AccountCenterScreen(
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
             item(key = "acct_overview") {
-                BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrecisionSurface(
+                    shape = MaterialTheme.shapes.large,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(AppSpacing.CardPadding),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -261,7 +260,10 @@ fun AccountCenterScreen(
                             Text(
                                 text = "已连接 ${state.connectedCount} / ${state.totalCount} 项服务",
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
                             StatusPill(
                                 text = "Keystore 加密",
@@ -270,7 +272,7 @@ fun AccountCenterScreen(
                             )
                         }
                         Text(
-                            text = "集中查看各校园与生活服务的连接状态，点按任意条目可快速登录、续期或解绑。",
+                            text = "点按任意条目可登录、续期或管理授权。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -316,17 +318,29 @@ private fun AccountGroupSection(
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        BentoCard(modifier = Modifier.fillMaxWidth()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PrecisionSurface(
+            shape = MaterialTheme.shapes.large,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = AppSpacing.CardPadding, vertical = 10.dp),
+            ) {
                 items.forEachIndexed { idx, item ->
                     if (idx > 0) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
                     }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 56.dp)
                             .clickable { onSelect(item.destination) }
-                            .padding(vertical = 2.dp),
+                            .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

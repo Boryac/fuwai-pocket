@@ -106,6 +106,24 @@ class TrainTicketsViewModelTest {
     }
 
     @Test
+    fun normalPresaleWindowRejectsDaySixteenAndAcceptsDayFifteen() = runTest(dispatcher) {
+        val fake = FakeDataSource(stations)
+        val vm = createVm(SavedStateHandle(), fake)
+        advanceUntilIdle()
+        vm.selectStation(StationField.FROM, jian)
+        vm.selectStation(StationField.TO, beijing)
+        vm.selectDate(today.plusDays(15))
+        vm.search()
+        advanceUntilIdle()
+        assertEquals(0, fake.searchCalls)
+        assertTrue(vm.state.value.error.orEmpty().contains("预售期"))
+        vm.selectDate(today.plusDays(14))
+        advanceUntilIdle()
+        assertEquals(1, fake.searchCalls)
+        assertEquals(today.plusDays(14), fake.calls.single().date)
+    }
+
+    @Test
     fun successfulSearch_requeryOnCriteriaChange_showsLoadingAndThenNewResult() = runTest(dispatcher) {
         val fake = FakeDataSource(stations)
         val vm = createVm(

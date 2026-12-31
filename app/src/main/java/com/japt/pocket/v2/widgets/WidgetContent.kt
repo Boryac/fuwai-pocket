@@ -100,8 +100,8 @@ object WidgetContentFactory {
             ?: return ScheduleWidgetContent(
                 kicker = "下一节",
                 title = "近期暂无课程",
-                meta = "打开吉通，同步最新课表",
-                footer = snapshot.semesterName.ifBlank { "吉通 · 课表小组件" },
+                meta = "打开福外口袋，同步最新课表",
+                footer = snapshot.semesterName.ifBlank { "福外口袋 · 课表小组件" },
             )
         val start = Instant.ofEpochMilli(next.startEpochMs).atZone(zone)
         val end = Instant.ofEpochMilli(next.endEpochMs).atZone(zone)
@@ -114,7 +114,7 @@ object WidgetContentFactory {
             title = next.courseName,
             meta = "${start.format(timeFormat)}–${end.format(timeFormat)} · $room",
             footer = snapshot.semesterName.takeIf { it.isNotBlank() }?.let { "$it · $update 更新" }
-                ?: "吉通 · $update 更新",
+                ?: "福外口袋 · $update 更新",
         )
     }
 
@@ -205,7 +205,7 @@ object WidgetContentFactory {
             if (snapshot.items.isNotEmpty() || !isFreshTimestamp(snapshot.updatedAtMs, nowMs)) {
                 return ParcelWidgetContent(
                     title = "快递信息待刷新",
-                    meta = "打开吉通同步最新取件码",
+                    meta = "打开福外口袋同步最新取件码",
                     footer = "为保护隐私，超过 6 小时的旧取件码已隐藏",
                 )
             }
@@ -215,7 +215,7 @@ object WidgetContentFactory {
         if (snapshot.needsAttention && waiting == 0) {
             return ParcelWidgetContent(
                 title = "快递账号需重新登录",
-                meta = "打开吉通重新登录后自动刷新",
+                meta = "打开福外口袋重新登录后自动刷新",
                 footer = "旧取件码已隐藏，登录后会自动同步",
             )
         }
@@ -309,7 +309,7 @@ object WidgetContentFactory {
         val updatedText = if (latestMs > 0L) {
             "${Instant.ofEpochMilli(latestMs).atZone(zone).format(timeFormat)} 更新"
         } else {
-            "吉通"
+            "福外口袋"
         }
         return CampusOverviewWidgetContent(
             balanceText = balanceText,
@@ -346,7 +346,7 @@ object WidgetContentFactory {
                 kicker = "考试倒计时",
                 primaryDays = "暂无",
                 primaryTitle = "暂无近期考试或 DDL",
-                primaryMeta = "打开吉通同步考试安排",
+                primaryMeta = "打开福外口袋同步考试安排",
                 totalBadge = "0 项",
                 upcomingRows = emptyList(),
                 urgent = false,

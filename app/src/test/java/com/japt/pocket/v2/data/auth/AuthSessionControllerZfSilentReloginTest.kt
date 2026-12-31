@@ -1,6 +1,5 @@
 package com.japt.pocket.v2.data.auth
 
-import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import io.mockk.coEvery
@@ -46,53 +45,29 @@ class AuthSessionControllerZfSilentReloginTest {
         verify(exactly = 0) { fixture.zfAuthClient.cancelPending() }
         coVerify(exactly = 0) { fixture.casClient.serviceTicket(any(), any(), any()) }
         coVerify(exactly = 0) { fixture.casClient.login(any(), any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { fixture.zfAuthClient.loginWithServiceTicket(any()) }
         coVerify(exactly = 0) { fixture.zfAuthClient.loginNative(any(), any(), any()) }
         coVerify(exactly = 0) { fixture.cacheStore.clearOwner(any()) }
     }
 
     @Test
-    fun silentZfReloginStillUsesCasTicketWhenHintsMatch() = runTest {
-        val fixture = Fixture(
-            initialCasHint = "20240001",
-            initialZfHint = " 20240001 ",
-            initialCasPassword = "cas-secret-A",
-            initialZfPassword = "zf-secret-A",
-            initialZfLoggedIn = false,
-        )
-        coEvery {
-            fixture.casClient.serviceTicket(
-                "TGT-A",
-                SchoolConfig.ZF_SSO_URL,
-                SchoolConfig.ZF_SSO_LOGIN_TOKEN,
-            )
-        } returns "ST-ZF-TEST"
-        coEvery { fixture.zfAuthClient.loginWithServiceTicket("ST-ZF-TEST") } returns ZfLoginOutcome.Success
-
+    fun silentZfReloginUsesOnlyTeachingPassword() = runTest {
+        val fixture = Fixture("20240001", "20240001", "cas-secret-A", "zf-secret-A", false)
+        coEvery { fixture.zfAuthClient.loginNative("20240001", "zf-secret-A", null) } returns ZfLoginOutcome.Success
         assertTrue(fixture.controller.trySilentReloginZf())
-
         assertTrue(fixture.zfLoggedIn)
         assertTrue(fixture.zfLoginAt > 0L)
         assertEquals("20240001", fixture.zfHint)
-        assertNull(fixture.zfPassword)
+        assertEquals("zf-secret-A", fixture.zfPassword)
         assertEquals(1L, fixture.controller.zfSessionVersion.value)
         assertEquals(0L, fixture.controller.zfAccountEpoch.value)
-
-        coVerify(exactly = 1) {
-            fixture.casClient.serviceTicket(
-                "TGT-A",
-                SchoolConfig.ZF_SSO_URL,
-                SchoolConfig.ZF_SSO_LOGIN_TOKEN,
-            )
-        }
-        coVerify(exactly = 1) { fixture.zfAuthClient.loginWithServiceTicket("ST-ZF-TEST") }
+        coVerify(exactly = 1) { fixture.zfAuthClient.loginNative("20240001", "zf-secret-A", null) }
+        coVerify(exactly = 0) { fixture.casClient.serviceTicket(any(), any(), any()) }
         coVerify(exactly = 0) { fixture.casClient.login(any(), any(), any(), any(), any(), any()) }
-        coVerify(exactly = 0) { fixture.zfAuthClient.loginNative(any(), any(), any()) }
         coVerify(exactly = 0) { fixture.cacheStore.clearOwner(any()) }
     }
 
     @Test
-    fun inFlightSilentZfSsoDoesNotCommitAfterAutoReloginDisabled() = runTest {
+    fun inFlightSilentZfLoginDoesNotCommitAfterAutoReloginDisabled() = runTest {
         val fixture = Fixture(
             initialCasHint = "20240001",
             initialZfHint = "20240001",
@@ -101,18 +76,11 @@ class AuthSessionControllerZfSilentReloginTest {
             initialZfLoggedIn = false,
         )
         val gate = CompletableDeferred<ZfLoginOutcome>()
-        coEvery {
-            fixture.casClient.serviceTicket(
-                "TGT-A",
-                SchoolConfig.ZF_SSO_URL,
-                SchoolConfig.ZF_SSO_LOGIN_TOKEN,
-            )
-        } returns "ST-ZF-TEST"
-        coEvery { fixture.zfAuthClient.loginWithServiceTicket("ST-ZF-TEST") } coAnswers { gate.await() }
+        coEvery { fixture.zfAuthClient.loginNative("20240001", "zf-secret-A", null) } coAnswers { gate.await() }
 
         val attempt = async { fixture.controller.trySilentReloginZf() }
         runCurrent()
-        coVerify(exactly = 1) { fixture.zfAuthClient.loginWithServiceTicket("ST-ZF-TEST") }
+        coVerify(exactly = 1) { fixture.zfAuthClient.loginNative("20240001", "zf-secret-A", null) }
 
         fixture.controller.setAutoReloginEnabled(false)
         assertFalse(fixture.autoEnabled)
@@ -127,12 +95,40 @@ class AuthSessionControllerZfSilentReloginTest {
         assertEquals(0L, fixture.controller.zfAccountEpoch.value)
     }
 
+    @Test
+    fun httpOnlyTransportNeverReplaysSavedPasswordOrPrefillsIt() = runTest {
+        val fixture = Fixture("20240001", "20240001", "cas-test", "zf-test", false, supportsSecureLogin = false)
+
+        assertFalse(fixture.controller.trySilentReloginZf())
+        assertFalse(fixture.controller.remembersZfPassword())
+        assertEquals("", fixture.controller.prefilledPassword(com.japt.pocket.v2.domain.auth.AuthKind.ZF))
+        coVerify(exactly = 0) { fixture.zfAuthClient.loginNative(any(), any(), any(), any()) }
+    }
+
+    @Test
+    fun explicitlyAuthorizedDebugCompatibilityRemainsInMemoryAndNeverSavesPassword() = runTest {
+        val fixture = Fixture("20240001", "20240001", "cas-test", null, false, supportsSecureLogin = false)
+        coEvery { fixture.zfAuthClient.loginNative("20240001", "zf-test", null, true) } returns ZfLoginOutcome.Success
+        assertEquals(
+            ZfLoginOutcome.Success,
+            fixture.controller.loginZfNative("20240001", "zf-test", rememberCredentials = true, compatibility = true, autoLogin = true),
+        )
+
+        assertTrue(fixture.controller.isConnected(com.japt.pocket.v2.domain.auth.AuthKind.ZF))
+        assertFalse(fixture.zfLoggedIn)
+        assertEquals(0L, fixture.zfLoginAt)
+        assertNull(fixture.zfPassword)
+        assertFalse(fixture.controller.trySilentReloginZf())
+        coVerify(exactly = 0) { fixture.zfAuthClient.loginNative(any(), any(), any(), false) }
+    }
+
     private class Fixture(
         initialCasHint: String?,
         initialZfHint: String?,
         initialCasPassword: String?,
         initialZfPassword: String?,
         initialZfLoggedIn: Boolean,
+        supportsSecureLogin: Boolean = true,
     ) {
         var autoEnabled: Boolean = true
         var casHint: String? = initialCasHint
@@ -171,7 +167,10 @@ class AuthSessionControllerZfSilentReloginTest {
             }
         }
         val casClient = mockk<CasClient>(relaxed = true)
-        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true)
+        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true).also { client ->
+            every { client.supportsSecureLogin } returns supportsSecureLogin
+            every { client.temporaryCookies } returns MemoryCookieJar()
+        }
         val cacheStore = mockk<EncryptedCacheStore>(relaxed = true)
 
         val controller = AuthSessionController(

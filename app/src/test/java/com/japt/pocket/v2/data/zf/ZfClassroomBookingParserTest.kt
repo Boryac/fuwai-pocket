@@ -120,8 +120,8 @@ class ZfClassroomBookingParserTest {
     }
 
     @Test fun bookingContextUsesDedicatedApplicationModule() {
-        assertTrue(SchoolConfig.ZF_CLASSROOM_BOOKING_URL.contains("gnmkdm=N211205"))
-        assertTrue(SchoolConfig.ZF_CLASSROOM_BOOKING_URL.contains("ymly=cdjysq"))
+        assertEquals("N211205", SchoolConfig.ZF_CLASSROOM_BOOKING_GNMKDM)
+        assertEquals("/cdjy/cdjy_cxKxcdlb.html", SchoolConfig.ZF_CLASSROOM_BOOKING_PATH)
         assertEquals("N2155", SchoolConfig.ZF_FREE_ROOM_GNMKDM)
         assertEquals("/cdjy/cdjy_tjKxcd.html", SchoolConfig.ZF_CLASSROOM_BOOKING_SUBMIT_PATH)
     }

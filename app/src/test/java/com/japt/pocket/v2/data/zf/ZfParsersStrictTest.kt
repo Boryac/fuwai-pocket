@@ -101,6 +101,49 @@ class ZfParsersStrictTest {
     }
 
     @Test
+    fun gradesRejectIncompleteMixedPrimitiveAndWrongTermButKeepUnpublishedScores() {
+        for (raw in listOf(
+            """{"items":[],"totalResult":5}""",
+            """{"items":[{"kcmc":"数学"}],"totalPage":2}""",
+            """{"items":["error"]}""",
+            """{"items":[{"kcmc":"数学"},{"foo":"bar"}]}""",
+        )) assertFailure(ZfGradeParser.parseChecked(raw))
+        val grade = dataOf(ZfGradeParser.parseChecked("""{"cjData":[{"kcmc":"数学","xnm":"2026","xqm":"3"}]}""")).value.single()
+        assertNull(grade.score)
+        assertTrue(ZfGradeParser.matchesRequestedTerm(grade, "2026", "3"))
+        assertFalse(ZfGradeParser.matchesRequestedTerm(grade, "2026", "12"))
+        assertFalse(ZfGradeParser.matchesRequestedTerm(grade, "2025", "3"))
+    }
+
+    @Test
+    fun timetableKeepsRealPracticeWeeksButRejectsCorruptTimeAndPartialRows() {
+        val timed = """{"kcmc":"数学","xqj":"2","jcs":"1-2","zcd":"1-16周"}"""
+        val practice = """{"kcmc":"实训","qsjsz":"第9周"}"""
+        val entries = dataOf(ZfScheduleParser.parseChecked("""{"kbList":[$timed],"sjkList":[$practice]}""")).value
+        assertEquals(2, entries.size)
+        assertEquals(0, entries.last().day)
+        assertEquals(setOf(9), entries.last().weeks)
+        for (raw in listOf(
+            """{"kbList":[$timed,"bad"]}""",
+            """{"kbList":[$timed,{"kcmc":"物理","xqj":"2","jcs":"1-2"}]}""",
+            """{"kbList":[{"kcmc":"物理","xqj":"9","jcs":"1-2","zcd":"1"}]}""",
+            """{"kbList":[{"kcmc":"物理","xqj":"2","jcs":"invalid","zcd":"1"}]}""",
+            """{"kbList":[],"totalResult":4}""",
+        )) assertFailure(ZfScheduleParser.parseChecked(raw))
+    }
+
+    @Test
+    fun requestedTermNeverRelabelsStaleCalendarAndSundayRangeIsExact() {
+        val old = """<input id="ksrq" value="2026-02-22"><input id="jsrq" value="2026-07-04">"""
+        assertNull(ZfAcademicParser.parseCalendarHtml(old, "2026", "3"))
+        val new = """<input id="ksrq" value="2026-08-30"><input id="jsrq" value="2027-01-16">"""
+        val calendar = requireNotNull(ZfAcademicParser.parseCalendarHtml(new, "2026", "3"))
+        assertEquals(20, calendar.totalWeeks)
+        assertEquals(java.time.LocalDate.of(2026,8,30) to java.time.LocalDate.of(2026,9,5), calendar.weekDateRange(1))
+        assertEquals(2, calendar.currentWeek(java.time.LocalDate.of(2026,9,6)))
+    }
+
+    @Test
     fun normalizeXqmMapsOnlyKnownTermCodes() {
         assertEquals("3", ZfGradeParser.normalizeXqm("3"))
         assertEquals("3", ZfGradeParser.normalizeXqm("1"))
@@ -127,6 +170,23 @@ class ZfParsersStrictTest {
         val failed = ZfExamParser.parseChecked("""{"success":false,"msg":"未登录","rows":[]}""")
         assertEquals("未登录", (failed as? ZfRowsResult.Failure)?.message)
         assertFailure(ZfExamParser.parseChecked("""{"success":true,"rows":[{"foo":"bar"}]}"""))
+    }
+
+    @Test
+    fun examsRejectPartialContradictoryOrMixedTables() {
+        assertTrue(dataOf(ZfExamParser.parseChecked("""{"items":[],"totalResult":0,"totalPage":0}""")).value.isEmpty())
+        assertFailure(ZfExamParser.parseChecked("""{"items":[],"totalResult":5}"""))
+        assertFailure(ZfExamParser.parseChecked("""{"items":[{"kcmc":"课程"}],"totalPage":2}"""))
+        assertFailure(ZfExamParser.parseChecked("""{"items":["error"]}"""))
+        assertFailure(ZfExamParser.parseChecked("""{"items":[{"kcmc":"课程"},{"unexpected":"结构变化"}]}"""))
+        assertFailure(ZfExamParser.parseChecked("""{"code":403,"items":[{"kcmc":"课程"}]}"""))
+        assertFailure(ZfExamParser.parseChecked("""{"msg":"会话过期，请先登录","items":[]}"""))
+    }
+
+    @Test
+    fun incompleteCalendarDoesNotInventSemesterWeeks() {
+        assertNull(ZfAcademicParser.parseCalendarHtml("""<input id="ksrq" value="2026-08-30">""", "2026", "3"))
+        assertNull(ZfAcademicParser.parseCalendarHtml("""<input id="ksrq" value="2026-08-30"><input id="jsrq" value="2026-08-01">""", "2026", "3"))
     }
 
     @Test
@@ -243,10 +303,10 @@ class ZfParsersStrictTest {
 
     @Test
     fun academicWarningsAllowOnlyTrueEmptyButRejectFailuresAndMalformedRows() {
-        assertTrue(ZfAcademicParser.parseAcademicWarnings("").isEmpty())
-        assertTrue(ZfAcademicParser.parseAcademicWarnings("   ").isEmpty())
-        assertTrue(ZfAcademicParser.parseAcademicWarnings("null").isEmpty())
-        assertTrue(ZfAcademicParser.parseAcademicWarnings(" null ").isEmpty())
+        expectThrows<AppError.Parse> { ZfAcademicParser.parseAcademicWarnings("") }
+        expectThrows<AppError.Parse> { ZfAcademicParser.parseAcademicWarnings("   ") }
+        expectThrows<AppError.Parse> { ZfAcademicParser.parseAcademicWarnings("null") }
+        expectThrows<AppError.Parse> { ZfAcademicParser.parseAcademicWarnings(" null ") }
         assertTrue(ZfAcademicParser.parseAcademicWarnings("""{"success":true,"rows":[]}""").isEmpty())
         val valid = """{"rows":[{"yjlxmc":"学业预警","yjyy":"不及格课程过多","xnmc":"2025-2026"}]}"""
         assertEquals(listOf("学业预警 · 不及格课程过多 · 2025-2026"), ZfAcademicParser.parseAcademicWarnings(valid))
@@ -257,6 +317,40 @@ class ZfParsersStrictTest {
         expectThrows<AppError.Parse> {
             ZfAcademicParser.parseAcademicWarnings("""{"success":true,"rows":[{"foo":"bar"}]}""")
         }
+    }
+
+    @Test
+    fun fuistRoomOptionsNeverInventAnotherSchoolAndKeepServerOrder() {
+        val unknown = ZfAcademicParser.parseRoomOptionsHtml("<html><body></body></html>")
+        assertEquals(listOf(""), unknown.campuses.map { it.code })
+        assertEquals(listOf(""), unknown.buildings.map { it.code })
+        val actual = ZfAcademicParser.parseRoomOptionsHtml("""
+            <select name="xqh_id"><option value="">全部</option><option value="F">福建校区</option></select>
+            <select name="lh"><option value="12">教学楼甲</option><option value="01">教学楼乙</option></select>
+        """.trimIndent())
+        assertEquals(listOf("", "F"), actual.campuses.map { it.code })
+        assertEquals(listOf("", "12", "01"), actual.buildings.map { it.code })
+        assertFalse(FreeRoomRepository.BOOKING_VERIFIED_FOR_SCHOOL)
+    }
+
+    @Test
+    fun academicAndRoomSnapshotsRejectPartialMixedAndUnknownResponses() {
+        for (raw in listOf(
+            """{"items":[],"totalResult":5}""",
+            """{"items":[],"totalPage":2}""",
+            """{"items":["error"]}""",
+            """{"data":{"success":false,"items":[],"msg":"会话失效"}}""",
+            """{"foo":[]}""",
+        )) {
+            assertFailure(ZfRoomParser.parseChecked(raw))
+            assertFailure(ZfAcademicParser.parseAcademicWarningsChecked(raw))
+            assertFailure(ZfAcademicParser.parseEnrolledCoursesChecked(raw))
+            assertFailure(ZfAcademicParser.parseEvalPendingChecked(raw))
+        }
+        assertFailure(ZfRoomParser.parseChecked("""{"items":[{"cdmc":"A101"},{"foo":"bar"}]}"""))
+        assertFailure(ZfAcademicParser.parseAcademicWarningsChecked("""{"items":[{"yjyy":"预警"},{"xnm":"2026"}]}"""))
+        assertFailure(ZfAcademicParser.parseEnrolledCoursesChecked("""{"items":[{"kcmc":"数学"},{"kcmc":""}]}"""))
+        assertFailure(ZfAcademicParser.parseEvalPendingChecked("""{"items":[{"kcmc":"数学"}]}"""))
     }
 
     @Test

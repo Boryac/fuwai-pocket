@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.core.network
 
+import com.japt.pocket.v2.core.config.SchoolConfig
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -17,7 +18,7 @@ object CampusUrlPolicy {
 
     fun upgradeHostToHttps(url: String, host: String): String {
         val trimmed = url.trim()
-        if (!trimmed.startsWith("http://", ignoreCase = true)) return trimmed
+        if (host.isBlank() || !trimmed.startsWith("http://", ignoreCase = true)) return trimmed
         val rest = trimmed.substring("http://".length)
         val boundary = rest.getOrNull(host.length)
         val isTargetHost = rest.startsWith(host, ignoreCase = true) &&
@@ -25,5 +26,6 @@ object CampusUrlPolicy {
         return if (isTargetHost) "https://$rest" else trimmed
     }
 
-    fun upgradeSwzxHttps(url: String): String = upgradeHostToHttps(url, "swzx.japt.com.cn")
+    fun upgradeSwzxHttps(url: String): String =
+        SchoolConfig.SWZX_HOST.takeIf { it.isNotBlank() }?.let { upgradeHostToHttps(url, it) } ?: url.trim()
 }

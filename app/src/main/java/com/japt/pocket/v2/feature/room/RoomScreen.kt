@@ -76,18 +76,17 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.auth.AuthSessionController
-import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.zf.FreeRoomRepository
 import com.japt.pocket.v2.data.zf.RoomEntry
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingContext
 import com.japt.pocket.v2.data.zf.ZfClassroomBookingRequest
+import com.japt.pocket.v2.data.zf.ZfAcademicParser
+import com.japt.pocket.v2.data.zf.ZfCalendarInfo
 import com.japt.pocket.v2.data.zf.ZfGradeParser
 import com.japt.pocket.v2.data.zf.ZfRoomFilterOptions
 import com.japt.pocket.v2.data.zf.ZfRoomOption
 import com.japt.pocket.v2.data.zf.ZfRoomParser
 import com.japt.pocket.v2.domain.auth.AuthKind
-import com.japt.pocket.v2.domain.schedule.Semester
-import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -97,8 +96,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -143,7 +140,8 @@ data class RoomUiState(
     val casConnected: Boolean = false,
     val zfConnected: Boolean = false,
     val week: Int = 1,
-    val maxWeek: Int = 18,
+    val maxWeek: Int = 30,
+    val weekBoundsConfirmed: Boolean = false,
     val dayOfWeek: Int = CampusTime.today().dayOfWeek.value,
     val selectedSections: Set<Int> = defaultSectionsForNow(),
     val campuses: List<ZfRoomOption> = ZfRoomFilterOptions.DEFAULT_CAMPUSES,
@@ -166,13 +164,25 @@ data class RoomUiState(
     val bookingOutcomeUnknown: Boolean = false,
 ) {
     val preferredLoginKind: AuthKind
-        get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
+        get() = AuthKind.ZF
+}
+
+/** The 30-week cap is only the request protocol limit, not a fabricated school calendar. */
+internal fun resolveRoomQueryWeek(
+    official: ZfCalendarInfo?,
+    manuallyPickedWeek: Int?,
+    today: java.time.LocalDate,
+): Pair<Int, Int>? {
+    val max = official?.totalWeeks?.takeIf { it in 1..30 } ?: 30
+    val week = manuallyPickedWeek?.coerceIn(1, max)
+        ?: official?.currentWeek(today)
+        ?: return null
+    return week.coerceIn(1, max) to max
 }
 
 @HiltViewModel
 class RoomViewModel @Inject constructor(
     private val freeRoomRepository: FreeRoomRepository,
-    private val scheduleRepository: ScheduleRepository,
     private val authSession: AuthSessionController,
 ) : ViewModel() {
 
@@ -185,8 +195,9 @@ class RoomViewModel @Inject constructor(
     val state: StateFlow<RoomUiState> = _state.asStateFlow()
     private var lastAutoVersion: Long = Long.MIN_VALUE
     private var lastZfAccountEpoch: Long = authSession.zfAccountEpoch.value
-    private var liveTermCache: Pair<String, String>? = null
     private var optionsLoaded = false
+    private var weekPicked = false
+    private var selectedTerm: Pair<String, String>? = null
     private var optionsJob: Job? = null
     private var queryJob: Job? = null
     private var bookingOpenJob: Job? = null
@@ -196,19 +207,6 @@ class RoomViewModel @Inject constructor(
     private var bookingGeneration: Long = 0L
 
     init {
-        // 教学周上限与当前周始终跟随当前 active 学期；用户在教室内手选的周次只做范围收敛，不因同一学期元数据刷新被重置。
-        viewModelScope.launch {
-            var lastSemesterId: Long? = null
-            scheduleRepository.activeSemester.filterNotNull().distinctUntilChanged().collect { sem ->
-                val cap = sem.totalWeeks.coerceIn(1, 30)
-                val switchingSemester = lastSemesterId != sem.id
-                lastSemesterId = sem.id
-                _state.update { cur ->
-                    val week = if (switchingSemester) WeekCalculator.currentWeek(sem) else cur.week
-                    cur.copy(maxWeek = cap, week = week.coerceIn(1, cap))
-                }
-            }
-        }
         viewModelScope.launch {
             if (authSession.isConnected(AuthKind.ZF)) {
                 delay(220L)
@@ -239,14 +237,13 @@ class RoomViewModel @Inject constructor(
                         optionsJob?.cancel()
                         optionsJob = null
                         optionsLoaded = false
-                        liveTermCache = null
+                        weekPicked = false
+                        selectedTerm = null
                         // 校区/楼宇代码与查询结果均属于旧账号，不能继续用作新账号的筛选条件。
                         _state.update {
                             RoomUiState(
                                 casConnected = casConn,
                                 zfConnected = connected,
-                                week = it.week,
-                                maxWeek = it.maxWeek,
                                 dayOfWeek = it.dayOfWeek,
                                 selectedSections = it.selectedSections,
                             )
@@ -279,18 +276,23 @@ class RoomViewModel @Inject constructor(
         if (optionsLoaded || optionsJob?.isActive == true) return
         val epoch = authSession.zfAccountEpoch.value
         optionsJob = viewModelScope.launch {
-            runCatching { freeRoomRepository.fetchFilterOptions() }.onSuccess { opts ->
-                if (epoch != authSession.zfAccountEpoch.value) return@onSuccess
+            try {
+                val opts = freeRoomRepository.fetchFilterOptions()
+                if (epoch != authSession.zfAccountEpoch.value) return@launch
                 optionsLoaded = true
                 _state.update { it.copy(campuses = opts.campuses, buildings = opts.buildings) }
-            }
-            runCatching { freeRoomRepository.fetchActiveTerm() }.onSuccess { term ->
-                if (term != null && epoch == authSession.zfAccountEpoch.value) liveTermCache = term
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Optional filter metadata is unavailable; do not substitute another school's IDs.
             }
         }
     }
 
-    fun setWeek(week: Int) = _state.update { it.copy(week = week.coerceIn(1, it.maxWeek.coerceAtLeast(1))) }
+    fun setWeek(week: Int) {
+        weekPicked = true
+        _state.update { it.copy(week = week.coerceIn(1, it.maxWeek.coerceAtLeast(1))) }
+    }
     fun setDay(day: Int) = _state.update { it.copy(dayOfWeek = day.coerceIn(1, 7)) }
     fun setCampus(code: String) {
         if (_state.value.selectedCampusCode == code) return
@@ -303,6 +305,7 @@ class RoomViewModel @Inject constructor(
         if (authSession.isConnected(AuthKind.ZF)) query(cancelPrevious = true)
     }
     fun applyQuickPreset(sections: Set<Int>, resetToToday: Boolean = false) {
+        if (resetToToday) weekPicked = false
         _state.update { cur ->
             cur.copy(
                 dayOfWeek = if (resetToToday) CampusTime.today().dayOfWeek.value else cur.dayOfWeek,
@@ -347,22 +350,42 @@ class RoomViewModel @Inject constructor(
             }
             try {
                 if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
-                val sem = scheduleRepository.activeSemester.firstOrNull()
-                val live = liveTermCache ?: runCatching { freeRoomRepository.fetchActiveTerm() }.getOrNull()?.also {
-                    if (generation == queryGeneration && requestEpoch == authSession.zfAccountEpoch.value) liveTermCache = it
-                }
-                val liveXnm = live?.first?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
-                val liveXqm = live?.second?.trim()?.let { ZfGradeParser.normalizeXqm(it) ?: it }
+                val live = freeRoomRepository.fetchActiveTerm()
+                    ?: throw AppError.Parse("学校当前学期尚未确认，请稍后重试")
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
+                val xnm = live.first.trim().substringBefore('-')
+                    .takeIf { it.length == 4 && it.all(Char::isDigit) }
+                    ?: throw AppError.Parse("学校当前学年格式未知")
+                val xqm = ZfGradeParser.normalizeXqm(live.second.trim())
                     ?.takeIf { it in setOf("3", "12", "16") }
-                val xnm = liveXnm
-                    ?: sem?.name?.trim()?.substringBefore('-')?.takeIf { it.length == 4 && it.all(Char::isDigit) }
-                    ?: CampusTime.today().let { if (it.monthValue >= 9) it.year else it.year - 1 }.toString()
-                val xqm = liveXqm
-                    ?: Semester.xqmBitFromTerm(sem?.term ?: 1).toString()
+                    ?: throw AppError.Parse("学校当前学期格式未知")
+                val term = xnm to xqm
+                if (selectedTerm != null && selectedTerm != term) weekPicked = false
+                selectedTerm = term
+                val official = ZfAcademicParser.publicFuistCalendar(xnm, xqm) ?: try {
+                    freeRoomRepository.fetchOfficialCalendar(xnm, xqm)
+                        ?.takeIf { it.xnm == xnm && ZfGradeParser.normalizeXqm(it.xqm) == xqm &&
+                            it.startLocalDate() != null && it.endLocalDate() != null && it.totalWeeks in 1..30 }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (generation != queryGeneration || requestEpoch != authSession.zfAccountEpoch.value) return@launch
+                val selection = resolveRoomQueryWeek(official, _state.value.week.takeIf { weekPicked }, CampusTime.today())
+                if (selection == null) {
+                    _state.update {
+                        it.copy(loading = false, queried = false, rooms = emptyList(), maxWeek = 30,
+                            weekBoundsConfirmed = false, error = "学校教学周尚未确认，请手动选择查询周次。")
+                    }
+                    return@launch
+                }
+                val (queryWeek, maxWeek) = selection
+                _state.update { it.copy(week = queryWeek, maxWeek = maxWeek, weekBoundsConfirmed = official != null) }
                 val parsed = freeRoomRepository.queryFreeRooms(
                     xnm = xnm,
                     xqm = xqm,
-                    week = cur.week,
+                    week = queryWeek,
                     dayOfWeek = cur.dayOfWeek,
                     sections = cur.selectedSections.sorted(),
                     buildingCode = cur.selectedBuildingCode,
@@ -400,6 +423,7 @@ class RoomViewModel @Inject constructor(
     }
 
     fun openBooking(room: RoomEntry) {
+        if (!freeRoomRepository.bookingVerified) return
         val cur = _state.value
         val openedEpoch = authSession.zfAccountEpoch.value
         bookingSubmitJob?.cancel()
@@ -488,6 +512,7 @@ class RoomViewModel @Inject constructor(
     }
 
     fun submitBooking(reason: String, audience: String) {
+        if (!freeRoomRepository.bookingVerified) return
         val cur = _state.value
         val snapshot = cur.bookingSnapshot ?: return
         if (cur.bookingSubmitting || cur.bookingSuccess != null || cur.bookingOutcomeUnknown) return
@@ -613,6 +638,18 @@ fun RoomScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (!state.zfConnected) {
+                item(key = "room_login") {
+                    EmptyStateCard(
+                        icon = AppIcons.MeetingRoom,
+                        title = "登录正方教务查询空教室",
+                        message = state.error ?: "登录后可按教学周、节次和楼栋查询。",
+                        actionLabel = "登录正方教务",
+                        onAction = { onOpenLogin(state.preferredLoginKind) },
+                    )
+                }
+                return@LazyColumn
+            }
             item(key = "study_now_hero") {
                 val nowSecs = remember { defaultSectionsForNow().sorted() }
                 val dayNames = listOf("", "周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -639,7 +676,8 @@ fun RoomScreen(
                             )
                         }
                         Text(
-                            text = "已自动锁定当前教学周与第 ${nowSecs.joinToString("-")} 节连堂时段，点一下秒出空教室。",
+                            text = if (state.weekBoundsConfirmed) "学校学期已确认，可按所选周次查询当前连堂时段。"
+                            else "学校教学周尚未确认，请选择周次后再查询。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                         )
@@ -650,11 +688,7 @@ fun RoomScreen(
                             Button(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    if (state.zfConnected) {
-                                        viewModel.applyQuickPreset(defaultSectionsForNow(), resetToToday = true)
-                                    } else {
-                                        onOpenLogin(state.preferredLoginKind)
-                                    }
+                                    viewModel.applyQuickPreset(defaultSectionsForNow(), resetToToday = true)
                                 },
                                 enabled = !state.loading,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -666,7 +700,7 @@ fun RoomScreen(
                                     MorphIcon(AppIcons.Search, contentDescription = null, size = 16.dp)
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        if (state.zfConnected) "查此刻空教室" else "连接查空教室",
+                                        "查此刻空教室",
                                         maxLines = 1,
                                         softWrap = false,
                                     )
@@ -728,7 +762,7 @@ fun RoomScreen(
                     ),
                 ) {
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
-                        Text("周次（第 ${state.week} 周）", style = MaterialTheme.typography.labelLarge)
+                        Text(if (state.weekBoundsConfirmed) "周次（第 ${state.week} 周，共 ${state.maxWeek} 周）" else "周次（学校总周数未确认）", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(6.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -805,14 +839,14 @@ fun RoomScreen(
                         Spacer(Modifier.height(14.dp))
                         Button(
                             onClick = {
-                                if (state.zfConnected) viewModel.query() else onOpenLogin(state.preferredLoginKind)
+                                viewModel.query()
                             },
                             enabled = !state.loading,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             MorphIcon(AppIcons.Search, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(6.dp))
-                            Text(if (state.zfConnected) "按自定义条件查询" else "连接校园账号查空教室")
+                            Text("按自定义条件查询")
                         }
                     }
                 }
@@ -821,10 +855,10 @@ fun RoomScreen(
             if (!state.error.isNullOrBlank()) {
                 item(key = "err") {
                     ErrorStateCard(
-                        title = if (state.requiresZfLogin) "需要连接校园账号" else "查询失败",
+                        title = if (state.requiresZfLogin) "请登录正方教务" else "查询失败",
                         message = state.error.orEmpty(),
                         primaryLabel = if (state.requiresZfLogin) {
-                            if (!state.casConnected) "一键连接校园账号" else "连接教务系统"
+                            "登录正方教务"
                         } else {
                             "重试"
                         },
@@ -954,7 +988,7 @@ fun RoomScreen(
                                     },
                                 )
                             }
-                            if (room.id.isNotBlank()) {
+                            if (FreeRoomRepository.BOOKING_VERIFIED_FOR_SCHOOL && room.id.isNotBlank()) {
                                 HyperInlineAction(
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -977,7 +1011,7 @@ fun RoomScreen(
         }
         }
     }
-    if (state.bookingRoom != null) {
+    if (FreeRoomRepository.BOOKING_VERIFIED_FOR_SCHOOL && state.bookingRoom != null) {
         ClassroomBookingDialog(
             state = state,
             onDismiss = viewModel::closeBooking,

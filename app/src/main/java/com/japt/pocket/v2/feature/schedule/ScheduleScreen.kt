@@ -390,11 +390,7 @@ fun ScheduleScreen(
                         icon = AppIcons.CalendarMonth,
                         title = "暂无本学期课表",
                         message = "登录教务同步，或点右上角「+」添加",
-                        actionLabel = when {
-                            state.zfConnected -> "同步课表"
-                            !state.casConnected -> "登录校园账号"
-                            else -> "连接教务"
-                        },
+                        actionLabel = if (state.zfConnected) "同步课表" else "连接教务账号",
                         onAction = {
                             if (state.zfConnected) viewModel.syncFromZf() else onOpenLogin(state.preferredLoginKind)
                         },
@@ -588,14 +584,15 @@ private fun WeekGridView(
     val unplaced = remember(state.courses) { SessionExpander.unplaced(state.courses) }
     val blocks = remember(sessions) { GridLayout.layout(sessions) }
     val rows = remember(sessions, tt) { GridLayout.rowCount(sessions, tt?.maxIndex ?: 10) }
-    val visibleDays = state.prefs.visibleDays
+    val visibleDays = if (sem.weekStartDay == 7) state.prefs.visibleDays.sortedBy { it % 7 } else state.prefs.visibleDays
     val dates = remember(sem, state.selectedWeek) { WeekCalculator.datesOfWeek(sem, state.selectedWeek) }
+    val byIsoDay = remember(dates) { dates.associateBy { it.dayOfWeek.value } }
     val today = remember(nowTick) { CampusTime.todayAt(nowTick) }
     val nowTime = remember(nowTick) { CampusTime.localTimeAt(nowTick) }
     val rowHeight = state.prefs.cellHeightDp.dp
     val timeAxisWidth = 38.dp
-    val todayColIdx = remember(dates, visibleDays, today) {
-        visibleDays.indexOfFirst { d -> dates.getOrNull(d - 1) == today }
+    val todayColIdx = remember(byIsoDay, visibleDays, today) {
+        visibleDays.indexOfFirst { d -> byIsoDay[d] == today }
     }
     val nowLineY = remember(tt, nowTime, rows, rowHeight) {
         computeNowLineOffsetDp(tt, nowTime, rows, rowHeight)
@@ -637,7 +634,7 @@ private fun WeekGridView(
                         }
                     }
                     visibleDays.forEach { day ->
-                        val date = dates.getOrNull(day - 1)
+                        val date = byIsoDay[day]
                         val isToday = date == today
                         Column(
                             modifier = Modifier.weight(1f),
@@ -1048,7 +1045,7 @@ private fun GroupedListView(
     val sessions = remember(state.courses, sem, state.selectedWeek, state.activeTimeTable) {
         SessionExpander.sessionsInWeek(state.courses, sem, state.selectedWeek, state.activeTimeTable)
     }
-    val byDay = remember(sessions) { sessions.groupBy { it.day }.toSortedMap() }
+    val byDay = remember(sessions) { sessions.groupBy { it.day } }
 
     if (byDay.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {

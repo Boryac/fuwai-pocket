@@ -11,39 +11,31 @@ import java.util.concurrent.ConcurrentHashMap
 private val CAMPUS_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 
 object ScheduleDefaults {
-    private const val LABEL_AFTERNOON_4TH = "学校称「第7+节」"
-    private const val LABEL_EVENING_1 = "学校称「第8节」"
-    private const val LABEL_EVENING_2 = "学校称「第9节」"
-
+    /**
+     * 福州外语外贸学院 11 节作息时间表（依据实测教务课表截图核验）。
+     * - 上午：01-04（08:25–11:50）
+     * - 下午：05-08（13:55–17:20）
+     * - 晚上：09-11（18:30–20:55）
+     */
     val DEFAULT_SLOTS: List<TimeSlot> = listOf(
-        TimeSlot(1, "08:15", "09:00"),
-        TimeSlot(2, "09:10", "09:55"),
-        TimeSlot(3, "10:20", "11:05"),
-        TimeSlot(4, "11:15", "12:00"),
-        TimeSlot(5, "14:00", "14:45"),
-        TimeSlot(6, "14:55", "15:40"),
-        TimeSlot(7, "15:50", "16:35"),
-        TimeSlot(8, "16:45", "17:30", LABEL_AFTERNOON_4TH),
-        TimeSlot(9, "19:00", "19:45", LABEL_EVENING_1),
-        TimeSlot(10, "19:55", "20:40", LABEL_EVENING_2),
+        TimeSlot(1, "08:25", "09:10"),
+        TimeSlot(2, "09:15", "10:00"),
+        TimeSlot(3, "10:15", "11:00"),
+        TimeSlot(4, "11:05", "11:50"),
+        TimeSlot(5, "13:55", "14:40"),
+        TimeSlot(6, "14:45", "15:30"),
+        TimeSlot(7, "15:45", "16:30"),
+        TimeSlot(8, "16:35", "17:20"),
+        TimeSlot(9, "18:30", "19:15"),
+        TimeSlot(10, "19:20", "20:05"),
+        TimeSlot(11, "20:10", "20:55"),
     )
 
-    val SUMMER_SLOTS: List<TimeSlot> = listOf(
-        TimeSlot(1, "08:15", "09:00"),
-        TimeSlot(2, "09:10", "09:55"),
-        TimeSlot(3, "10:20", "11:05"),
-        TimeSlot(4, "11:15", "12:00"),
-        TimeSlot(5, "14:30", "15:15"),
-        TimeSlot(6, "15:25", "16:10"),
-        TimeSlot(7, "16:20", "17:05"),
-        TimeSlot(8, "17:15", "18:00", LABEL_AFTERNOON_4TH),
-        TimeSlot(9, "19:00", "19:45", LABEL_EVENING_1),
-        TimeSlot(10, "19:55", "20:40", LABEL_EVENING_2),
-    )
+    val SUMMER_SLOTS: List<TimeSlot> = DEFAULT_SLOTS
 
-    fun defaultTimeTable(): TimeTable = TimeTable(name = "吉职作息（秋冬季）", slots = DEFAULT_SLOTS)
+    fun defaultTimeTable(): TimeTable = TimeTable(name = "福外作息（11节）", slots = DEFAULT_SLOTS)
 
-    fun summerTimeTable(): TimeTable = TimeTable(name = "吉职作息（夏季）", slots = SUMMER_SLOTS)
+    fun summerTimeTable(): TimeTable = TimeTable(name = "福外作息（11节）", slots = SUMMER_SLOTS)
 
     fun defaultSemester(today: LocalDate = LocalDate.now(CAMPUS_ZONE)): Semester {
         val m = today.monthValue
@@ -68,25 +60,34 @@ object WeekCalculator {
     fun mondayOf(date: LocalDate): LocalDate =
         date.minusDays((date.dayOfWeek.value - 1).toLong())
 
-    fun mondayOf(semester: Semester, week: Int): LocalDate? {
+    private fun anchorOf(semester: Semester, date: LocalDate): LocalDate =
+        if (semester.weekStartDay == 7) date.minusDays((date.dayOfWeek.value % 7).toLong())
+        else mondayOf(date)
+
+    fun firstDateOfWeek(semester: Semester, week: Int): LocalDate? {
         val start = semester.start ?: return null
         if (week < 1) return null
-        return mondayOf(start).plusWeeks((week - 1).toLong())
+        return anchorOf(semester, start).plusWeeks((week - 1).toLong())
     }
+
+    // Kept for callers that need the actual Monday within the specified teaching week.
+    fun mondayOf(semester: Semester, week: Int): LocalDate? = dateOf(semester, week, 1)
 
     fun dateOf(semester: Semester, week: Int, day: Int): LocalDate? {
         if (day !in 1..7) return null
-        return mondayOf(semester, week)?.plusDays((day - 1).toLong())
+        val offset = if (semester.weekStartDay == 7) day % 7 else day - 1
+        return firstDateOfWeek(semester, week)?.plusDays(offset.toLong())
     }
 
+    /** Chronological dates; ISO weekday numbers stay stable (Monday 1 ... Sunday 7). */
     fun datesOfWeek(semester: Semester, week: Int): List<LocalDate> {
-        val monday = mondayOf(semester, week) ?: return emptyList()
-        return (0..6).map { monday.plusDays(it.toLong()) }
+        val first = firstDateOfWeek(semester, week) ?: return emptyList()
+        return (0..6).map { first.plusDays(it.toLong()) }
     }
 
     fun weekOffset(semester: Semester, date: LocalDate): Int? {
         val start = semester.start ?: return null
-        val weeks = ChronoUnit.WEEKS.between(mondayOf(start), mondayOf(date)) + 1L
+        val weeks = ChronoUnit.WEEKS.between(anchorOf(semester, start), anchorOf(semester, date)) + 1L
         if (weeks !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) return null
         return weeks.toInt()
     }
@@ -153,7 +154,7 @@ object SessionExpander {
         timeTable: TimeTable?,
     ): List<CourseSession> = courses
         .mapNotNull { sessionOf(it, semester, week, timeTable) }
-        .sortedWith(compareBy({ it.day }, { it.sections.firstOrNull() ?: 0 }))
+        .sortedWith(compareBy({ it.date }, { it.sections.firstOrNull() ?: 0 }))
 
     fun sessionsOn(
         courses: List<Course>,

@@ -2,6 +2,7 @@ package com.japt.pocket.v2.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.SyncFailureCategory
 import com.japt.pocket.v2.core.error.SyncFailureInfo
@@ -23,6 +24,7 @@ import com.japt.pocket.v2.data.prefs.UiPrefsStore
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardSnapshot
+import com.japt.pocket.v2.data.zf.GradeRepository
 import com.japt.pocket.v2.data.zf.ZfCalendarInfo
 import com.japt.pocket.v2.data.zf.ZfStudentProfile
 import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
@@ -34,15 +36,21 @@ import com.japt.pocket.v2.domain.schedule.TimeTableResolver
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -109,7 +117,7 @@ data class HomeUiState(
 ) {
     val casConnected: Boolean get() = AuthKind.CAS in connectedKinds
     val zfConnected: Boolean get() = AuthKind.ZF in connectedKinds
-    /** 首页校园卡指标优先展示完美校园实时总余额，未绑定完美校园时自动兜底智慧门户一卡通余额。 */
+    /** 首页校园卡指标优先展示校园卡实时总余额，未绑定时自动兜底智慧门户一卡通余额。 */
     val effectiveCardBalance: Double? get() = wanxiaoCard?.totalBalance ?: overview.cardBalance
 }
 
@@ -151,6 +159,7 @@ class HomeViewModel @Inject constructor(
     private val portalRepository: PortalRepository,
     private val scheduleRepository: ScheduleRepository,
     private val zfSyncCoordinator: ZfSyncCoordinator,
+    private val gradeRepository: GradeRepository,
     private val wanxiaoCardRepository: WanxiaoCardRepository,
     countdownRepository: CountdownRepository,
     private val electricityRepository: ElectricityRepository,
@@ -174,13 +183,18 @@ class HomeViewModel @Inject constructor(
     private val homeLayoutOverride = MutableStateFlow<HomeLayout?>(null)
     private val homeLayoutSaveMutex = Mutex()
     private var refreshJob: Job? = null
+    private var automaticOverviewJob: Job? = null
     private var healingJob: Job? = null
     /** 每次重开刷新或退出/换号都会递增；旧协程的迟到结果/异常/finally 一律不得再写状态。 */
     private var refreshGeneration = 0L
     private var lastAutoRefreshAt = 0L
     private var lastCasVersion: Long = Long.MIN_VALUE
     private var lastCasAccountEpoch: Long? = null
-    private var lastZfVersion: Long = Long.MIN_VALUE
+    private var lastCasConnected: Boolean? = null
+    private var teachingJob: Job? = null
+    private var teachingEpoch: Long? = null
+    private var teachingCompletedAt: Long? = null
+    private var teachingFailed = false
 
     private val courseFocusFlow = combine(
         scheduleRepository.activeSemester,
@@ -279,22 +293,33 @@ class HomeViewModel @Inject constructor(
     ) { course, layout -> HomePresentationUiData(course, layout) }
 
     val state: StateFlow<HomeUiState> = combine(
-        authSession.accountInfo,
-        portalRepository.observeOverview(),
+        combine(authSession.accountInfo, authSession.casAccountEpoch) { account, epoch -> account to epoch },
+        portalRepository.observeOwnedOverview(),
         zfAndCountdownFlow,
         presentationUiFlow,
         refreshStatus,
-    ) { account, cachedOverview, extra, presentation, status ->
+    ) { (account, observedEpoch), cachedOverview, extra, presentation, status ->
         val courseUi = presentation.course
         val layoutUi = presentation.layout
+        // Every combined input can lag independently. Verify already-emitted cache provenance.
+        val liveEpoch = authSession.currentCasAccountEpoch()
+        val liveAccount = authSession.accountInfo.value
+        val liveOwner = liveAccount.casAccountHint?.trim().orEmpty()
+        val currentAccount = account.casConnected && liveAccount.casConnected &&
+            observedEpoch == liveEpoch && account.casAccountHint?.trim().orEmpty() == liveOwner
+        val currentCache = cachedOverview?.forAccount(liveEpoch, liveOwner)?.takeIf { currentAccount }
+        val currentOverride = status.overviewOverride?.takeIf {
+            currentAccount && status.overviewOverrideEpoch == liveEpoch
+        }
+        val currentOverview = currentOverride ?: currentCache?.value
         HomeUiState(
             authReady = account.initialized,
             connectedKinds = account.connectedKinds,
-            overview = status.overviewOverride ?: cachedOverview?.value ?: PortalOverviewSnapshot(),
-            overviewUpdatedAt = if (status.overviewOverride != null) {
+            overview = currentOverview ?: PortalOverviewSnapshot(),
+            overviewUpdatedAt = if (currentOverride != null) {
                 status.overviewOverrideAt
             } else {
-                cachedOverview?.updatedAtMillis ?: 0L
+                currentCache?.updatedAtMillis ?: 0L
             },
             overviewStale = status.overviewStale,
             overviewPartial = status.overviewPartial,
@@ -360,47 +385,40 @@ class HomeViewModel @Inject constructor(
                         previousEpoch = lastCasAccountEpoch,
                         newEpoch = epoch,
                     )
+                    val accountChanged = change == CasSessionChange.AccountChanged
+                    val newlyConnected = connected && lastCasConnected != true
+                    val disconnected = !connected && lastCasConnected == true
                     lastCasVersion = ver
                     lastCasAccountEpoch = epoch
-                    if (change == CasSessionChange.None) return@collect
+                    lastCasConnected = connected
 
-                    // 退出/换号/重登：先作废旧代次并取消在途刷新，旧 job 的迟到结果与 finally 均无法再写状态。
-                    lastAutoRefreshAt = 0L
-                    healingJob?.cancel()
-                    healingJob = null
-                    refreshJob?.cancel()
-                    refreshJob = null
-                    refreshGeneration += 1L
-                    refreshStatus.value = HomeRefreshStatus()
-                    if (connected) {
-                        val hasCached = state.value.overview.hasAnyData && change != CasSessionChange.AccountChanged
-                        refreshOverview(silent = HomeRefreshPolicy.silentOnRestart(change, hasCached))
+                    if (accountChanged || disconnected) {
+                        // Only a true account boundary invalidates the in-flight owner and private override.
+                        lastAutoRefreshAt = 0L
+                        automaticOverviewJob?.cancel()
+                        automaticOverviewJob = null
+                        healingJob?.cancel()
+                        healingJob = null
+                        refreshGeneration += 1L
+                        refreshJob?.cancel()
+                        refreshJob = null
+                        refreshStatus.update { HomeRefreshStatus(zfDegradedInfo = it.zfDegradedInfo) }
                     }
-                    // 教务同步使用独立的协程与版本门闩，不随门户取消/重启而阻塞。
+                    if (connected && (newlyConnected || accountChanged)) {
+                        lastAutoRefreshAt = 0L
+                        ensureLoaded()
+                    }
+                    // Same-account TGT/cookie rotation is part of the ongoing request, not a new refresh trigger.
                 }
         }
         viewModelScope.launch {
-            combine(
-                authSession.connectedKinds,
-                authSession.zfSessionVersion,
-            ) { kinds, ver -> (AuthKind.ZF in kinds) to ver }
-                .distinctUntilChanged()
-                .collect { (zfConnected, ver) ->
-                    val shouldRun = zfConnected && ver != lastZfVersion
-                    lastZfVersion = ver
-                    if (shouldRun) {
-                        launch {
-                            runCatching { zfSyncCoordinator.autoSyncIfEmpty() }
-                                .onSuccess {
-                                    refreshStatus.update { it.copy(zfDegradedInfo = null) }
-                                }
-                                .onFailure { err ->
-                                    if (err is CancellationException) throw err
-                                    refreshStatus.update { it.copy(zfDegradedInfo = err.classifySyncFailure()) }
-                                }
-                        }
-                    }
+            combine(authSession.accountInfo, authSession.zfAccountEpoch) { account, epoch ->
+                account.zfConnected to epoch
+            }.distinctUntilChanged().collect { (connected, epoch) ->
+                if (!connected || teachingEpoch != null && teachingEpoch != epoch) {
+                    resetTeachingRefresh(if (connected) epoch else null)
                 }
+            }
         }
     }
 
@@ -513,40 +531,137 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    fun ensureLoaded(maxAgeMs: Long = 5 * 60_000L) {
-        val current = state.value
-        val casOk = authSession.isConnected(AuthKind.CAS)
-        val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
-        val elecConfigured = current.electricity?.config?.isConfigured == true
-        if (!casOk && !wanxiaoOk && !elecConfigured) return
-        if (!networkStatusChecker.isOnline()) {
-            refreshStatus.update {
-                it.copy(
-                    isOffline = true,
-                    overviewStale = true,
-                    failureCategory = SyncFailureCategory.NETWORK,
-                )
+    /** Bound to the resumed, visible Home screen by the caller's lifecycle. */
+    suspend fun runForegroundTeachingRefresh() {
+        combine(
+            authSession.accountInfo.map { it.zfConnected }.distinctUntilChanged(),
+            authSession.zfAccountEpoch,
+            uiPrefsStore.flow.map { it.syncRefreshStrategy to it.backgroundSyncEnabled }.distinctUntilChanged(),
+        ) { connected, epoch, (strategy, enabled) ->
+            if (connected && enabled && strategy != SyncRefreshStrategy.MANUAL_ONLY) epoch to strategy else null
+        }.distinctUntilChanged().collectLatest { target ->
+            if (target == null) return@collectLatest
+            val (epoch, strategy) = target
+            coroutineScope {
+                while (true) {
+                    if (epoch == authSession.currentZfAccountEpoch() &&
+                        networkStatusChecker.shouldAllowAutoRefresh(strategy, backgroundSyncEnabled = true)
+                    ) {
+                        startTeachingRefresh(this, force = false)?.join()
+                    }
+                    delay(TEACHING_CHECK_INTERVAL_MS)
+                }
             }
-            return
         }
-        if (current.isOffline) {
-            refreshStatus.update { it.copy(isOffline = false) }
+    }
+
+    fun refreshTeaching(force: Boolean = false): Job? {
+        val current = state.value
+        if (!force && !networkStatusChecker.shouldAllowAutoRefresh(
+                current.syncRefreshStrategy, current.backgroundSyncEnabled,
+            )
+        ) return null
+        return startTeachingRefresh(viewModelScope, force)
+    }
+
+    private fun resetTeachingRefresh(epoch: Long?) {
+        teachingJob?.cancel()
+        teachingJob = null
+        teachingEpoch = epoch
+        teachingCompletedAt = null
+        teachingFailed = false
+        refreshStatus.update { it.copy(zfDegradedInfo = null) }
+    }
+
+    private fun startTeachingRefresh(scope: CoroutineScope, force: Boolean): Job? {
+        if (!authSession.accountInfo.value.zfConnected || !networkStatusChecker.isOnline()) return null
+        val epoch = authSession.currentZfAccountEpoch()
+        if (teachingEpoch != epoch) resetTeachingRefresh(epoch)
+        teachingJob?.takeUnless { it.isCompleted }?.let { return it }
+        if (!force && !HomeRefreshPolicy.isTeachingRefreshDue(clock.millis(), teachingCompletedAt, teachingFailed)) {
+            return null
         }
-        if (!networkStatusChecker.shouldAllowAutoRefresh(current.syncRefreshStrategy, current.backgroundSyncEnabled)) {
-            return
+        fun sameAccount(): Boolean = authSession.currentZfAccountEpoch() == epoch &&
+            authSession.accountInfo.value.zfConnected
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val scheduleFailure = teachingSyncFailure { zfSyncCoordinator.syncScheduleAndCalendar() }
+            if (!sameAccount()) return@launch
+            val gradeFailure = if (scheduleFailure is AppError.ReLoginRequired) null else {
+                teachingSyncFailure { gradeRepository.refreshAll(epoch) }
+            }
+            if (!sameAccount()) return@launch
+            val failure = if (gradeFailure is AppError.ReLoginRequired) gradeFailure else scheduleFailure ?: gradeFailure
+            teachingCompletedAt = clock.millis()
+            teachingFailed = failure != null
+            refreshStatus.update { it.copy(zfDegradedInfo = failure?.classifySyncFailure()) }
         }
-        val now = clock.millis()
-        if (refreshJob?.isActive == true) return
-        val overviewAge = if (casOk) now - current.overviewUpdatedAt else 0L
-        val cardAge = if (wanxiaoOk) now - current.wanxiaoCardUpdatedAt else 0L
-        // 电费快照自带抓取成功时间；缺失时间戳的旧缓存无法证明新鲜，按过期处理。
-        val electricityUpdatedAt = current.electricity?.updatedAtMillis ?: 0L
-        val electricityStale = elecConfigured &&
-            (electricityUpdatedAt <= 0L || now - electricityUpdatedAt > maxAgeMs)
-        val stale = lastAutoRefreshAt == 0L || overviewAge > maxAgeMs || cardAge > maxAgeMs || electricityStale
-        if (stale) {
-            lastAutoRefreshAt = now
-            refreshOverview(silent = current.overview.hasAnyData || current.wanxiaoCard != null || current.electricity?.latest != null)
+        teachingJob = job
+        job.start()
+        return job
+    }
+
+    private suspend fun teachingSyncFailure(sync: suspend () -> Unit): Exception? = try {
+        sync()
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        e
+    }
+
+    fun ensureLoaded(maxAgeMs: Long = 5 * 60_000L) {
+        if (automaticOverviewJob?.isActive == true || refreshJob?.isActive == true) return
+        val capturedEpoch = authSession.currentCasAccountEpoch()
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            // Read real persisted settings: HomeUiState may still contain initial defaults on startup.
+            val prefs = uiPrefsStore.flow.first()
+            if (capturedEpoch != authSession.currentCasAccountEpoch() || refreshJob?.isActive == true) {
+                return@launch
+            }
+            val current = state.value
+            val casOk = authSession.isConnected(AuthKind.CAS) && SchoolConfig.fuistPortalOverviewConfigured
+            val wanxiaoOk = SchoolConfig.WANXIAO_SCHOOL_CODE.isNotBlank() && wanxiaoCardRepository.hasLoginSession()
+            val elecConfigured = SchoolConfig.ENABLE_ELECTRICITY && current.electricity?.config?.isConfigured == true
+            if (!casOk && !wanxiaoOk && !elecConfigured) return@launch
+            if (!networkStatusChecker.isOnline()) {
+                refreshStatus.update {
+                    it.copy(
+                        isOffline = true,
+                        overviewStale = true,
+                        failureCategory = SyncFailureCategory.NETWORK,
+                    )
+                }
+                return@launch
+            }
+            if (current.isOffline) refreshStatus.update { it.copy(isOffline = false) }
+            if (!networkStatusChecker.shouldAllowAutoRefresh(prefs.syncRefreshStrategy, prefs.backgroundSyncEnabled)) {
+                return@launch
+            }
+            val now = clock.millis()
+            // A stale/partial response must not trigger a network burst on every resume.
+            if (lastAutoRefreshAt != 0L && now - lastAutoRefreshAt in 0 until maxAgeMs) return@launch
+            val overviewStale = casOk && HomeRefreshPolicy.isSourceStale(now, current.overviewUpdatedAt, maxAgeMs)
+            val cardStale = wanxiaoOk && HomeRefreshPolicy.isSourceStale(now, current.wanxiaoCardUpdatedAt, maxAgeMs)
+            val electricityStale = elecConfigured &&
+                HomeRefreshPolicy.isSourceStale(now, current.electricity?.updatedAtMillis ?: 0L, maxAgeMs)
+            if (lastAutoRefreshAt == 0L || overviewStale || cardStale || electricityStale) {
+                refreshOverview(silent = current.overview.hasAnyData || current.wanxiaoCard != null || current.electricity?.latest != null)
+            }
+        }
+        automaticOverviewJob = job
+        job.start()
+    }
+
+    /** Pull indicator waits for both real workstreams, including a previously active refresh. */
+    fun refreshHomeData(): Job? {
+        syncClock()
+        val teaching = refreshTeaching(force = true)
+        val overview = refreshOverview() ?: refreshJob?.takeIf { it.isActive }
+        val jobs = listOfNotNull(teaching, overview).distinct()
+        return when (jobs.size) {
+            0 -> null
+            1 -> jobs.single()
+            else -> viewModelScope.launch { jobs.forEach { it.join() } }
         }
     }
 
@@ -573,11 +688,12 @@ class HomeViewModel @Inject constructor(
         silent: Boolean,
         onlyPortalSources: Set<String>? = null,
     ): Job? {
-        val casOk = authSession.isConnected(AuthKind.CAS)
-        val wanxiaoOk = wanxiaoCardRepository.hasLoginSession()
-        val elecConfigured = state.value.electricity?.config?.isConfigured == true
+        val casOk = authSession.isConnected(AuthKind.CAS) && SchoolConfig.fuistPortalOverviewConfigured
+        val wanxiaoOk = SchoolConfig.WANXIAO_SCHOOL_CODE.isNotBlank() && wanxiaoCardRepository.hasLoginSession()
+        val elecConfigured = SchoolConfig.ENABLE_ELECTRICITY && state.value.electricity?.config?.isConfigured == true
         if ((!casOk && !wanxiaoOk && !elecConfigured) || refreshJob?.isActive == true) return null
         if (!silent) healingJob?.cancel()
+        lastAutoRefreshAt = clock.millis()
         val generation = ++refreshGeneration
         val casEpoch = authSession.currentCasAccountEpoch()
         fun isCurrent(): Boolean = HomeRefreshPolicy.canPublish(
@@ -586,7 +702,7 @@ class HomeViewModel @Inject constructor(
             capturedEpoch = casEpoch,
             currentEpoch = authSession.currentCasAccountEpoch(),
         )
-        val job = viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             if (!silent) {
                 refreshStatus.update {
                     it.copy(refreshing = true, requiresCasLogin = false, globalError = null)
@@ -632,6 +748,7 @@ class HomeViewModel @Inject constructor(
                     val outcome = HomeRefreshPolicy.outcomeForReport(report, hasData, silent)
                     refreshStatus.update { current ->
                         HomeRefreshPolicy.statusAfterReport(current, report, outcome)
+                            .copy(overviewOverrideEpoch = casEpoch)
                     }
                     if (outcome.canHeal && authSession.isConnected(AuthKind.CAS) && isCurrent()) {
                         scheduleSilentHeal(generation, casEpoch)
@@ -671,6 +788,7 @@ class HomeViewModel @Inject constructor(
             }
         }
         refreshJob = job
+        job.start()
         return job
     }
 
@@ -684,7 +802,14 @@ class HomeViewModel @Inject constructor(
                 capturedEpoch = casEpoch,
                 currentEpoch = authSession.currentCasAccountEpoch(),
             )
-            if (stillCurrent && authSession.isConnected(AuthKind.CAS) && refreshJob?.isActive != true) {
+            if (!stillCurrent) return@launch
+            val prefs = uiPrefsStore.flow.first()
+            if (HomeRefreshPolicy.canPublish(generation, refreshGeneration, casEpoch, authSession.currentCasAccountEpoch()) &&
+                authSession.isConnected(AuthKind.CAS) &&
+                networkStatusChecker.isOnline() &&
+                networkStatusChecker.shouldAllowAutoRefresh(prefs.syncRefreshStrategy, prefs.backgroundSyncEnabled) &&
+                refreshJob?.isActive != true
+            ) {
                 refreshOverview(silent = true)
             }
         }
@@ -692,5 +817,6 @@ class HomeViewModel @Inject constructor(
 
     companion object {
         private const val SILENT_HEAL_DELAY_MS = 4_000L
+        private const val TEACHING_CHECK_INTERVAL_MS = 60_000L
     }
 }

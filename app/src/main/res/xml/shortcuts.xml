@@ -8,11 +8,11 @@
         android:shortcutLongLabel="@string/shortcut_campus_code_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetPackage="com.japt.pocket.v2"
+            android:targetPackage="cn.edu.fzfu.pocket"
             android:targetClass="com.japt.pocket.v2.MainActivity">
             <extra
                 android:name="com.japt.pocket.v2.extra.TARGET_ROUTE"
-                android:value="campus_code" />
+                android:value="campus_card" />
         </intent>
     </shortcut>
 </shortcuts>

@@ -86,6 +86,6 @@ class LibraryRepository @Inject constructor(
     ): LibActionResult = libClient.submitBorrowForm(form, values)
 
     companion object {
-        const val KEY_SAVED_BOOKS = "lib_saved_books_v1"
+        const val KEY_SAVED_BOOKS = "fuist_lib_saved_books_v2"
     }
 }

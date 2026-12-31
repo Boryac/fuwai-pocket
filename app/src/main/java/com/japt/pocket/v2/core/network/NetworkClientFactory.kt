@@ -6,6 +6,7 @@ import com.japt.pocket.v2.core.diagnostics.AppDiagnosticLog
 import com.japt.pocket.v2.core.diagnostics.sanitizeDiagnosticPath
 import okhttp3.Dns
 import okhttp3.Interceptor
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -190,9 +191,34 @@ internal object NetworkClientFactory {
             .followRedirects(true)
             .build()
 
+    internal fun isZfHttpsOrigin(url: HttpUrl): Boolean =
+        url.isHttps && url.host == "jw.fzfu.edu.cn" && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty()
+
+    /** Validate every response Location before OkHttp can open a connection to a redirect target. */
+    internal class ZfSecureOriginInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            val request = chain.request()
+            if (!isZfHttpsOrigin(request.url)) throw IOException("Untrusted teaching destination")
+            val response = chain.proceed(request)
+            val location = response.header("Location")
+            if (response.isRedirect && location != null) {
+                val target = request.url.resolve(location)
+                if (target == null || !isZfHttpsOrigin(target)) {
+                    response.close()
+                    throw IOException("Untrusted teaching redirect")
+                }
+            }
+            return response
+        }
+    }
+
     fun zfClient(jar: MemoryCookieJar): OkHttpClient =
         baseBuilder(minIntervalMs = 60, transportRetries = 2)
             .followRedirects(true)
+            .followSslRedirects(false)
+            .addInterceptor(ZfSecureOriginInterceptor())
+            .addNetworkInterceptor(ZfSecureOriginInterceptor())
             .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
@@ -205,23 +231,53 @@ internal object NetworkClientFactory {
             .cookieJar(jar)
             .build()
 
+    internal fun isPortalHttpsOrigin(url: HttpUrl): Boolean =
+        url.isHttps && url.host == com.japt.pocket.v2.core.config.SchoolConfig.PORTAL_HOST &&
+            url.port == 443 && url.username.isEmpty() && url.password.isEmpty()
+
+    private class PortalOriginInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            if (!isPortalHttpsOrigin(chain.request().url)) {
+                throw IOException("Untrusted portal destination")
+            }
+            return chain.proceed(chain.request())
+        }
+    }
+
     fun portalClient(jar: MemoryCookieJar): OkHttpClient =
         baseBuilder(minIntervalMs = 60, transportRetries = 3)
             .followRedirects(true)
+            .followSslRedirects(false)
+            .addInterceptor(PortalOriginInterceptor())
+            .addNetworkInterceptor(PortalOriginInterceptor())
             .protocols(listOf(Protocol.HTTP_1_1))
             .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
             .build()
 
-    fun libraryClient(jar: MemoryCookieJar): OkHttpClient {
-        val trust = SchoolPinnedTls.libraryTrustManager
-        return baseBuilder(minIntervalMs = 80, transportRetries = 3)
-            .followRedirects(true)
+    internal fun isLibraryHttpsOrigin(url: HttpUrl): Boolean =
+        url.isHttps && url.host == "netlib.fzfu.com" && url.port == 443 &&
+            url.username.isEmpty() && url.password.isEmpty()
+
+    private class LibraryOriginInterceptor : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            if (!isLibraryHttpsOrigin(chain.request().url)) {
+                throw IOException("Untrusted library destination")
+            }
+            return chain.proceed(chain.request())
+        }
+    }
+
+    fun libraryClient(jar: MemoryCookieJar): OkHttpClient =
+        baseBuilder(minIntervalMs = 80, transportRetries = 3)
+            // LibClient validates redirect targets and handles CAS separately.
+            // Use platform PKI and OkHttp's default hostname verification.
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor(LibraryOriginInterceptor())
             .addInterceptor(SessionCookieGenerationInterceptor(jar))
             .cookieJar(jar)
-            .sslSocketFactory(SchoolPinnedTls.librarySocketFactory, trust)
             .build()
-    }
 
     fun bpmClient(jar: MemoryCookieJar): OkHttpClient =
         baseBuilder(minIntervalMs = 60, transportRetries = 2)

@@ -1,14 +1,18 @@
 package com.japt.pocket.v2.data.portal
 
+import android.util.Log
+import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.MemoryCookieJar
+import com.japt.pocket.v2.core.network.NetworkClientFactory
 import com.japt.pocket.v2.core.network.PortalCookies
 import com.japt.pocket.v2.core.network.PortalHttp
 import com.japt.pocket.v2.core.network.PortalProbeHttp
 import com.japt.pocket.v2.core.network.PortalWire
 import com.japt.pocket.v2.core.network.TransportFailure
 import com.japt.pocket.v2.core.network.AppUserAgent
+import com.japt.pocket.v2.core.network.awaitPortalResult
 import com.japt.pocket.v2.core.network.networkErrorOf
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.domain.auth.appendCasTicket
@@ -16,12 +20,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.Headers
@@ -31,6 +38,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,6 +60,8 @@ class PortalClient @Inject constructor(
         val httpCode: Int = 200,
     )
 
+    private val boundedHttp by lazy { http.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
+    private val boundedProbeHttp by lazy { probeHttp.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     private val bootstrapMutex = Mutex()
     // 门户使用服务端轮换的 customsid：每个响应都会下发新值并使旧值失效。
     // 并发请求会用同一个旧 Cookie 发出，先返回者轮换后其余请求便随机 401/500，因此同一门户会话串行执行。
@@ -73,13 +83,18 @@ class PortalClient @Inject constructor(
     }
 
     suspend fun get(path: String, params: Map<String, String> = emptyMap()): Envelope =
-        requestMutex.withLock { guarded(path, PortalRequestKind.Read) {
-            ensureBootstrap(force = false)
-            val first = getOnce(path, params)
-            if (first.statusCode != RELOGIN_CODE) return@guarded first
-            ensureBootstrap(force = true)
-            getOnce(path, params)
-        } }
+        requestMutex.withLock {
+            // Deadline starts only after acquiring the serial portal session; queued sources do not consume it.
+            withTimeoutOrNull(12_000L) {
+                guarded(path, PortalRequestKind.Read) {
+                    ensureBootstrap(force = false)
+                    val first = getOnce(path, params)
+                    if (first.statusCode != RELOGIN_CODE) return@guarded first
+                    ensureBootstrap(force = true)
+                    getOnce(path, params)
+                }
+            } ?: throw AppError.Network("门户请求超时，请稍后重试")
+        }
 
     /**
      * JSON POST 默认按“可能产生副作用的写”处理：传输异常不重发，收到重登码也不自动重建会话重放请求体。
@@ -147,6 +162,34 @@ class PortalClient @Inject constructor(
             val latestVersion = auth.casSessionVersion.value
             if (bootstrapped && !force && syncedCasVersion == latestVersion) return
             withContext(Dispatchers.IO) {
+                if (auth.hasFuistSession()) {
+                    tokenId = null
+                    fun hasPortalSessionCookie(): Boolean = if (auth.hasPortalOnlySession()) {
+                        com.japt.pocket.v2.data.auth.FuistCasClient.hasVerifiedPortalCookie(cookieJar)
+                    } else cookieJar.hasCookiesFor(SchoolConfig.PORTAL_HOST)
+                    if (force || !hasPortalSessionCookie()) {
+                        if (auth.trySilentReloginCas() && hasPortalSessionCookie()) {
+                            syncedCasVersion = auth.casSessionVersion.value
+                            bootstrapped = true
+                            return@withContext
+                        }
+                        if (auth.hasPortalOnlySession()) {
+                            throw AppError.ReLoginRequired("门户会话已失效，请重新登录统一认证")
+                        }
+                        val service = SchoolConfig.CAS_PORTAL_SERVICE
+                        val ticket = auth.requireServiceTicket(service)
+                        val response = probeOnce(appendCasTicket(service, ticket))
+                        if (response.code !in 200..303 || !cookieJar.hasCookiesFor(SchoolConfig.PORTAL_HOST)) {
+                            throw AppError.ReLoginRequired("门户会话未建立，请重新登录")
+                        }
+                    }
+                    syncedCasVersion = latestVersion
+                    bootstrapped = true
+                    return@withContext
+                }
+                if (SchoolConfig.PORTAL_HOST == "cas.fzfu.edu.cn") {
+                    throw AppError.ReLoginRequired("请重新登录福外统一身份认证")
+                }
                 if (force || syncedCasVersion != latestVersion) resetSession()
                 val probe = probeOnce(SchoolConfig.PORTAL_SSO_URL)
                 if (PortalWire.looksLikeCasLogin(probe.location)) {
@@ -219,22 +262,22 @@ class PortalClient @Inject constructor(
         extraHeaders: Map<String, String> = emptyMap(),
     ): Probe = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url(url)
+            .url(requirePortalOrigin(url))
             .headers(browserHeaders(navigation, accept))
             .apply { extraHeaders.forEach { (k, v) -> header(k, v) } }
             .get()
             .build()
-        probeHttp.newCall(request).execute().use { resp ->
+        boundedProbeHttp.newCall(request).awaitPortalResult { resp ->
             Probe(resp.code, resp.header("Location"), resp.body?.string().orEmpty())
         }
     }
 
     private suspend fun navigate(url: String): Nav = withContext(Dispatchers.IO) {
         val request = Request.Builder()
-            .url(url)
+            .url(requirePortalOrigin(url))
             .headers(browserHeaders(navigation = true, accept = ACCEPT_HTML))
             .build()
-        http.newCall(request).execute().use { resp ->
+        boundedHttp.newCall(request).awaitPortalResult { resp ->
             resp.body?.close()
             Nav(resp.code, resp.request.url.toString())
         }
@@ -246,8 +289,30 @@ class PortalClient @Inject constructor(
             .headers(browserHeaders(navigation = false, accept = ACCEPT_XHR))
             .get()
             .build()
-        http.newCall(request).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
+        boundedHttp.newCall(request).awaitPortalResult { resp ->
+            val body = resp.body
+            // Catalog payloads can contain icons and other large metadata we do not render.
+            if (path.trimStart('/') in setOf("api/service/all", "api/application/applicationListByRoleAndMc", "api/service/getFwjsdx", "api/service/target", "api/commonInfo/menuByRole") &&
+                body != null && (body.contentLength() > 4L * 1024 * 1024 || body.source().request(4L * 1024 * 1024 + 1))) {
+                return@awaitPortalResult Envelope(false, "官方目录数据过大，请前往官网查看", null, null, resp.code)
+            }
+            val raw = body?.string().orEmpty()
+            if (BuildConfig.DEBUG) {
+                val endpoint = path.trimStart('/')
+                val tag = when (endpoint) {
+                    "api/tsg/library/details", "api/tsg/library/info" -> "FuistLibSchema"
+                    "api/basic/info", "api/education/week", "api/yikat/info" -> "FuistPortalSchema"
+                    else -> null
+                }
+                if (tag != null) {
+                    val structure = runCatching { portalResponseShape(json.parseToJsonElement(raw)) }.getOrDefault("non-json")
+                    Log.d(tag, "$endpoint http=${resp.code} $structure")
+                }
+            }
+            if (resp.code == 203 || resp.code == 401 || resp.request.url.host == SchoolConfig.CAS_HOST) {
+                return@awaitPortalResult Envelope(false, "门户会话过期", RELOGIN_CODE, null, resp.code)
+            }
+            if (!resp.isSuccessful) return@awaitPortalResult Envelope(false, "门户请求失败", resp.code, null, resp.code)
             parseEnvelope(raw).copy(httpCode = resp.code)
         }
     }
@@ -258,7 +323,7 @@ class PortalClient @Inject constructor(
             .headers(browserHeaders(navigation = false, accept = ACCEPT_XHR))
             .post(bodyJson.toRequestBody(JSON_MEDIA))
             .build()
-        http.newCall(request).execute().use { resp ->
+        boundedHttp.newCall(request).awaitPortalResult { resp ->
             parseEnvelope(resp.body?.string().orEmpty()).copy(httpCode = resp.code)
         }
     }
@@ -273,7 +338,7 @@ class PortalClient @Inject constructor(
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .post(FormBody.Builder().build())
             .build()
-        http.newCall(request).execute().use { resp ->
+        boundedHttp.newCall(request).awaitPortalResult { resp ->
             parseEnvelope(resp.body?.string().orEmpty()).copy(httpCode = resp.code)
         }
     }
@@ -305,31 +370,24 @@ class PortalClient @Inject constructor(
             .build()
     }
 
+    private fun requirePortalOrigin(raw: String): HttpUrl =
+        raw.toHttpUrlOrNull()?.takeIf(NetworkClientFactory::isPortalHttpsOrigin)
+            ?: throw AppError.NotConfigured("Untrusted portal destination")
+
     private fun buildUrl(path: String, params: Map<String, String>): HttpUrl {
-        val builder = HttpUrl.Builder()
-            .scheme("http")
-            .host("zhjz.japt.com.cn")
-            .port(14106)
+        val origin = SchoolConfig.PORTAL_ORIGIN.trim()
+        if (origin.isBlank()) {
+            throw AppError.Server(503, "智慧门户地址尚未配置")
+        }
+        val base = requirePortalOrigin(origin)
+        val builder = base.newBuilder()
             .addPathSegments(path.trimStart('/'))
         params.forEach { (k, v) -> builder.addQueryParameter(k, v) }
         builder.addQueryParameter("_t", (System.currentTimeMillis() / 1000).toString())
         return builder.build()
     }
 
-    private fun parseEnvelope(body: String): Envelope {
-        if (body.trimStart().startsWith("<")) {
-            throw AppError.Server(200, "门户返回了网页而不是数据（会话可能未建立）")
-        }
-        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull()
-            ?: return Envelope(false, body.take(120), null, null)
-        val meta = root["meta"] as? JsonObject
-        val data = root["data"]
-        val success = (meta?.get("success") as? JsonPrimitive)?.content?.toBooleanStrictOrNull()
-            ?: (data != null && data !is JsonPrimitive)
-        val message = (meta?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
-        val statusCode = (meta?.get("statusCode") as? JsonPrimitive)?.content?.toIntOrNull()
-        return Envelope(success, message, statusCode, data)
-    }
+    private fun parseEnvelope(body: String): Envelope = parsePortalEnvelope(json, body)
 
     companion object {
         const val RELOGIN_CODE = 302
@@ -356,4 +414,41 @@ private fun JsonElement.childString(key: String): String? = when (this) {
             ?: (this[key] as? JsonArray)?.firstNotNullOfOrNull { it.childString(key) }
     }
     is JsonArray -> firstNotNullOfOrNull { it.childString(key) }
+}
+
+internal fun parsePortalEnvelope(json: Json, body: String): PortalClient.Envelope {
+    if (body.trimStart().startsWith("<")) {
+        throw AppError.Server(200, "门户返回网页而非接口数据，请检查登录状态")
+    }
+    val root = runCatching { json.parseToJsonElement(body) as? JsonObject }.getOrNull()
+        ?: return PortalClient.Envelope(false, "门户返回无法识别的数据", null, null)
+    val data = root["data"]?.takeUnless { it is JsonNull }
+    if ("error_code" in root) {
+        val code = (root["error_code"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+        return when (code) {
+            0 -> PortalClient.Envelope(data != null, "", 0, data)
+            -4 -> PortalClient.Envelope(false, "门户会话已失效", PortalClient.RELOGIN_CODE, null)
+            else -> PortalClient.Envelope(false, "门户接口返回错误", code, null)
+        }
+    }
+    val meta = root["meta"] as? JsonObject
+    val success = (meta?.get("success") as? JsonPrimitive)?.contentOrNull?.toBooleanStrictOrNull() == true
+    val message = (meta?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
+    val statusCode = (meta?.get("statusCode") as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
+    return PortalClient.Envelope(success && data != null, message, statusCode, data)
+}
+
+/** Bounded debug-only schema representation; never renders scalar values or raw response text. */
+internal fun portalResponseShape(value: JsonElement): String {
+    val knownKeys = setOf(
+        "meta", "success", "message", "statusCode", "error_code", "code", "data", "rows", "list", "items", "records",
+        "count", "total", "num", "week", "currentWeek", "zc", "dqzc", "name", "xm", "realName", "userName", "nickName",
+        "dwmc", "deptName", "department", "bmmc", "jsmc", "roleName", "sf", "userType", "xh", "studentNo", "studentNumber",
+        "userId", "loginUserId", "gh", "zjh",
+        "weekNum", "lb", "nc", "xymc", "jsdm", "username", "yhm", "main", "cdfgdz", "cdid", "sfsy", "sfdlxs", "mc", "id", "zt", "totalCount", "taskid",
+        "historyBooksNumber", "extendedNumber", "borrowBooksNumber", "expiredNumber", "borrowCount", "zh",
+        "title", "bookName", "bookTitle", "author", "isbn", "sm", "tsmc", "borrowDate", "returnDate", "dueDate",
+        "balance", "ye", "kye", "JYYE", "amount", "cardNo", "cardNumber", "transactionTime", "transactionType",
+    )
+    return com.japt.pocket.v2.core.diagnostics.redactedJsonShape(value, knownKeys)
 }

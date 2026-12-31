@@ -206,6 +206,7 @@ class TrainTicketsViewModel @Inject constructor(
         val validationError = when {
             from.telecode == to.telecode -> "出发站和到达站不能相同"
             current.date < businessToday -> "请选择今天或之后的出发日期"
+            current.date > TrafficTime.lastNormalPresaleDate(businessToday) -> "超出正常15天预售期，请以铁路12306公告为准"
             else -> null
         }
         if (validationError != null) {

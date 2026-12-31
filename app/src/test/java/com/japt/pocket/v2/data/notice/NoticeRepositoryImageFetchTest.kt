@@ -29,15 +29,20 @@ class NoticeRepositoryImageFetchTest {
 
     @Test
     fun whitelistAcceptsOnlySchoolHostsOverHttpAndHttps() {
-        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://www.japt.com.cn/__local/a.jpg".toHttpUrl()))
-        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("http://www.japt.com.cn/__local/a.jpg".toHttpUrl()))
-        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://japt.com.cn/a.png".toHttpUrl()))
-        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://news.japt.com.cn/a.png".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://www.fzfu.com/__local/a.jpg".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("http://www.fzfu.com/__local/a.jpg".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://fzfu.com/a.png".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://news.fzfu.com/a.png".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://www.fzfu.edu.cn/a.png".toHttpUrl()))
+        assertTrue(NoticeRepository.isAllowedNoticeImageUrl("https://fzfu.edu.cn/a.png".toHttpUrl()))
 
         assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://evil.example/a.jpg".toHttpUrl()))
-        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://www.japt.com.cn.evil.example/a.jpg".toHttpUrl()))
-        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://eviljapt.com.cn/a.jpg".toHttpUrl()))
-        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://japt.com.cn@evil.example/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://www.fzfu.com.evil.example/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://evilfzfu.com/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://fzfu.com@evil.example/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://fzfu.edu.cn.evil.example/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://evilfzfu.edu.cn/a.jpg".toHttpUrl()))
+        assertFalse(NoticeRepository.isAllowedNoticeImageUrl("https://www.japt.com.cn/a.jpg".toHttpUrl()))
         assertFalse(NoticeRepository.isAllowedNoticeImageUrl("http://127.0.0.1/a.jpg".toHttpUrl()))
         assertFalse(NoticeRepository.isAllowedNoticeImageUrl("http://[::1]/a.jpg".toHttpUrl()))
     }
@@ -52,7 +57,7 @@ class NoticeRepositoryImageFetchTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             requests.incrementAndGet()
             val request = chain.request()
-            assertEquals("https://www.japt.com.cn", request.header("Referer"))
+            assertEquals("https://www.fzfu.edu.cn", request.header("Referer"))
             Response.Builder()
                 .request(request)
                 .protocol(Protocol.HTTP_1_1)
@@ -65,7 +70,7 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        val bytes = repository.fetchImageBytes("https://www.japt.com.cn/__local/small.png")
+        val bytes = repository.fetchImageBytes("https://www.fzfu.com/__local/small.png")
 
         assertArrayEquals(payload, bytes)
         assertEquals(1, requests.get())
@@ -88,7 +93,7 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        val bytes = repository.fetchImageBytes("https://www.japt.com.cn/__local/huge.jpg")
+        val bytes = repository.fetchImageBytes("https://www.fzfu.com/__local/huge.jpg")
 
         assertNull(bytes)
         assertTrue(source.closed)
@@ -120,7 +125,7 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        assertNull(repository.fetchImageBytes("https://www.japt.com.cn/__local/declared.png"))
+        assertNull(repository.fetchImageBytes("https://www.fzfu.com/__local/declared.png"))
 
         assertEquals(0L, source.bytesRead)
         assertTrue(source.closed)
@@ -143,7 +148,7 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        assertNull(repository.fetchImageBytes("https://www.japt.com.cn/not-an-image"))
+        assertNull(repository.fetchImageBytes("https://www.fzfu.com/not-an-image"))
 
         assertEquals(0L, source.bytesRead)
         assertTrue(source.closed)
@@ -159,11 +164,11 @@ class NoticeRepositoryImageFetchTest {
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
         val disallowed = listOf(
             "https://evil.example/a.jpg",
-            "http://www.japt.com.cn.evil.example/a.jpg",
-            "https://japt.com.cn@evil.example/a.jpg",
+            "http://www.fzfu.com.evil.example/a.jpg",
+            "https://fzfu.com@evil.example/a.jpg",
             "https://127.0.0.1/a.jpg",
             "http://[::1]/a.jpg",
-            "ftp://www.japt.com.cn/a.jpg",
+            "ftp://www.fzfu.com/a.jpg",
             "file:///etc/passwd",
             "data:image/png;base64,AAAA",
             "//evil.example/a.jpg",
@@ -194,9 +199,9 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        assertNull(repository.fetchImageBytes("https://www.japt.com.cn/redirect.jpg"))
+        assertNull(repository.fetchImageBytes("https://www.fzfu.com/redirect.jpg"))
 
-        assertEquals(listOf("https://www.japt.com.cn/redirect.jpg"), requested)
+        assertEquals(listOf("https://www.fzfu.com/redirect.jpg"), requested)
     }
 
     @Test
@@ -229,7 +234,7 @@ class NoticeRepositoryImageFetchTest {
         }.build()
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
-        val bytes = repository.fetchImageBytes("https://www.japt.com.cn/redirect.jpg")
+        val bytes = repository.fetchImageBytes("https://www.fzfu.com/redirect.jpg")
 
         assertArrayEquals(payload, bytes)
         assertEquals(listOf("/redirect.jpg", "/__local/final.png"), requested)
@@ -252,7 +257,7 @@ class NoticeRepositoryImageFetchTest {
         val repository = NoticeRepository(client, mockk<EncryptedCacheStore>(relaxed = true))
 
         expectCancellation("image read cancelled") {
-            repository.fetchImageBytes("https://www.japt.com.cn/__local/cancel.png")
+            repository.fetchImageBytes("https://www.fzfu.com/__local/cancel.png")
         }
     }
 

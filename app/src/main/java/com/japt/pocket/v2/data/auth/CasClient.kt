@@ -4,19 +4,25 @@ import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.crypto.Crypto
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.network.CasHttp
+import com.japt.pocket.v2.core.network.awaitPortalResult
 import com.japt.pocket.v2.domain.auth.TGT_GONE_MESSAGE
 import com.japt.pocket.v2.domain.auth.looksLikeTgtGone
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 @Singleton
 class CasClient @Inject constructor(
@@ -57,7 +63,30 @@ class CasClient @Inject constructor(
     data class Captcha(val uid: String, val content: String)
     data class LoginResult(val tgt: String, val ticket: String?)
 
+    internal val usesFuistAdapter: Boolean
+        get() = SchoolConfig.CAS_BASE == "https://portal.fzfu.edu.cn/cas"
+
     private var publicKey: RSAPublicKey? = null
+
+    suspend fun renewFuist(account: String, password: String): FuistCasLoginResult = suspendCancellableCoroutine { cont ->
+        val active = AtomicReference<okhttp3.Call?>()
+        cont.invokeOnCancellation { active.get()?.cancel() }
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(12)
+        Dispatchers.IO.dispatch(cont.context, Runnable {
+            if (!cont.isActive) return@Runnable
+            try {
+                val login = FuistCasClient(client, SchoolConfig.CAS_BASE, deadlineNanos = deadline, onCall = { call ->
+                    active.set(call)
+                    if (!cont.isActive) call.cancel()
+                })
+                val result = if (login.isCaptchaRequired()) FuistCasLoginResult.Failure("请手动完成验证码", true)
+                    else login.loginWithPassword(account, password)
+                if (cont.isActive) cont.resume(result)
+            } catch (e: Exception) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+        })
+    }
 
     suspend fun fetchKaptcha(): Captcha? = withContext(Dispatchers.IO) {
         val body = execute(Request.Builder().url(KAPTCHA_URL).get().build())
@@ -129,6 +158,30 @@ class CasClient @Inject constructor(
      * 新教务（Jwxt 单点入口）除 service 外还要求 `loginToken=loginToken`，其余业务不传该参数。
      */
     suspend fun serviceTicket(tgt: String, service: String, loginToken: String? = null): String = withContext(Dispatchers.IO) {
+        if (tgt == FuistCasClient.PORTAL_ONLY_MARKER) {
+            // A verified portal-only session cannot mint other CAS tickets. Do not treat it as
+            // expired or erase the working portal session when a different service asks for SSO.
+            throw AppError.Business("当前仅已连接学校门户，该业务需要独立登录")
+        }
+        if (tgt.startsWith(FuistCasClient.COOKIE_PREFIX)) {
+            val cookie = tgt.removePrefix(FuistCasClient.COOKIE_PREFIX)
+            if (cookie.isBlank()) throw AppError.ReLoginRequired("门户会话已过期，请重新登录")
+            val target = service.toHttpUrlOrNull()
+            if (target == null || !target.isHttps || target.port != 443 || target.username.isNotEmpty() || target.password.isNotEmpty() ||
+                SchoolConfig.SCHOOL_ALLOWED_DOMAINS.none { target.host == it || target.host.endsWith(".$it") }) {
+                throw AppError.Business("该服务没有受信任的 HTTPS 入口")
+            }
+            val request = Request.Builder().url(FuistCasClient(client).buildLoginUrl(service))
+                .header("Cookie", "TGC=$cookie").build()
+            return@withContext client.newBuilder().followRedirects(false).followSslRedirects(false)
+                .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS).build().newCall(request).awaitPortalResult {
+                if (it.code >= 500) throw AppError.Server(it.code, "统一认证服务暂时不可用")
+                if (it.code !in 300..399) throw AppError.ReLoginRequired(TGT_GONE_MESSAGE)
+                FuistCasClient.serviceTicket(it.header("Location").orEmpty(), service)
+                    ?: throw AppError.Business("学校未授权该服务")
+            }
+        }
+        if (usesFuistAdapter || tgt.startsWith("FUIST_")) throw AppError.ReLoginRequired(TGT_GONE_MESSAGE)
         val formBuilder = FormBody.Builder().add("service", service)
         if (!loginToken.isNullOrBlank()) formBuilder.add("loginToken", loginToken)
         val form = formBuilder.build()

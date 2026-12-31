@@ -39,7 +39,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -65,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -78,17 +78,19 @@ import com.japt.pocket.v2.core.designsystem.EmptyStateCard
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.StatusPill
 import com.japt.pocket.v2.core.designsystem.tabular
+import com.japt.pocket.v2.core.config.SchoolConfig
+import com.japt.pocket.v2.core.error.AppError
+import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.data.countdown.CampusCountdown
 import com.japt.pocket.v2.data.countdown.CountdownCategory
 import com.japt.pocket.v2.data.countdown.CountdownPreset
 import com.japt.pocket.v2.data.countdown.CountdownRepository
 import com.japt.pocket.v2.data.countdown.CountdownSnapshot
-import com.japt.pocket.v2.data.countdown.ServerExamClassOption
 import com.japt.pocket.v2.data.countdown.ServerExamSyncMeta
-import com.japt.pocket.v2.data.countdown.ServerExamSyncRepository
-import com.japt.pocket.v2.data.zf.ZfStudentProfile
-import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
+import com.japt.pocket.v2.data.countdown.ZfExamSyncRepository
+import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -109,18 +111,29 @@ import javax.inject.Inject
 
 data class ExamSyncUiState(
     val syncing: Boolean = false,
-    val loadingClasses: Boolean = false,
-    val serverTerm: String = "",
-    val availableClasses: List<ServerExamClassOption> = emptyList(),
     val notice: String? = null,
     val error: String? = null,
 )
 
+internal enum class ExamSyncAccess {
+    NATIVE, PORTAL_CONNECTED, PORTAL_REQUIRED;
+
+    fun primaryAction(onSync: () -> Unit, onOpenLogin: (AuthKind) -> Unit) {
+        if (this == NATIVE) onSync() else onOpenLogin(AuthKind.ZF)
+    }
+}
+
+internal fun examSyncAccess(kinds: Set<AuthKind>): ExamSyncAccess = when {
+    AuthKind.ZF in kinds -> ExamSyncAccess.NATIVE
+    AuthKind.CAS in kinds -> ExamSyncAccess.PORTAL_CONNECTED
+    else -> ExamSyncAccess.PORTAL_REQUIRED
+}
+
 @HiltViewModel
 class CountdownViewModel @Inject constructor(
     private val repo: CountdownRepository,
-    private val examSyncRepo: ServerExamSyncRepository,
-    private val zfSyncCoordinator: ZfSyncCoordinator,
+    private val examSyncRepo: ZfExamSyncRepository,
+    authSession: AuthSessionController,
 ) : ViewModel() {
 
     val snapshot: StateFlow<CountdownSnapshot> = repo.observeSnapshot().stateIn(
@@ -135,18 +148,12 @@ class CountdownViewModel @Inject constructor(
         initialValue = emptyList(),
     )
 
-    val studentProfile: StateFlow<ZfStudentProfile?> = zfSyncCoordinator.observeProfile()
-        .map { it?.value }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = null,
-        )
+    internal val examAccess: StateFlow<ExamSyncAccess> = authSession.connectedKinds
+        .map(::examSyncAccess)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), examSyncAccess(authSession.connectedKinds.value))
 
     private val _syncState = MutableStateFlow(ExamSyncUiState())
     val syncState: StateFlow<ExamSyncUiState> = _syncState.asStateFlow()
-
-    private var autoSyncedClass: String? = null
 
     fun save(item: CampusCountdown) {
         viewModelScope.launch { repo.upsert(item) }
@@ -160,86 +167,28 @@ class CountdownViewModel @Inject constructor(
         viewModelScope.launch { repo.togglePin(id) }
     }
 
-    fun maybeAutoSync(targetClass: String, studentId: String) {
-        val cleanClass = targetClass.trim()
-        if (cleanClass.isEmpty() || autoSyncedClass == cleanClass) return
-        autoSyncedClass = cleanClass
-        syncExams(className = cleanClass, studentId = studentId, silent = true)
-    }
-
-    fun syncExams(
-        className: String,
-        studentId: String,
-        resetUserOverrides: Boolean = false,
-        silent: Boolean = false,
-    ) {
-        val cleanClass = className.trim()
-        if (cleanClass.isEmpty()) {
-            if (!silent) {
-                _syncState.update { it.copy(error = "请先登录教务获取班级，或点「选择班级」手动指定") }
-            }
-            return
-        }
+    fun syncExams(resetUserOverrides: Boolean = false) {
         if (_syncState.value.syncing) return
+        _syncState.value = ExamSyncUiState(syncing = true)
         viewModelScope.launch {
-            _syncState.update { it.copy(syncing = true, error = null, notice = if (silent) it.notice else null) }
             try {
-                val res = examSyncRepo.syncForClass(
-                    className = cleanClass,
-                    studentId = studentId.trim(),
-                    resetUserOverrides = resetUserOverrides,
+                val result = examSyncRepo.sync(resetUserOverrides)
+                val meta = checkNotNull(result.syncMeta)
+                val notice = when {
+                    meta.serverRowCount == 0 -> "正方教务确认本学期暂无考试安排"
+                    meta.undatedExams.isNotEmpty() ->
+                        "已同步 ${meta.serverRowCount} 场，其中 ${meta.undatedExams.size} 场日期待定"
+                    resetUserOverrides -> "已恢复正方教务原表"
+                    else -> "已同步 ${meta.serverRowCount} 场考试"
+                }
+                _syncState.value = ExamSyncUiState(notice = notice)
+            } catch (ce: CancellationException) {
+                _syncState.value = ExamSyncUiState()
+                throw ce
+            } catch (e: Exception) {
+                _syncState.value = ExamSyncUiState(
+                    error = if (e is AppError) e.toUserMessage() else "同步考试安排失败，请稍后重试",
                 )
-                val msg = when {
-                    !res.hasServerBatch -> if (silent) null else "服务器暂未发布本学期考试安排"
-                    res.matchedClassName.isBlank() -> "未找到「$cleanClass」的考试安排，可点「切换班级」手动选择"
-                    resetUserOverrides -> "已恢复「${res.matchedClassName}」服务器原表（共 ${res.activeServerExamCount} 场）"
-                    res.modifiedCount > 0 -> "已同步「${res.matchedClassName}」${res.activeServerExamCount} 场（保留 ${res.modifiedCount} 项手动修改）"
-                    else -> "已同步「${res.matchedClassName}」${res.activeServerExamCount} 场考试"
-                }
-                _syncState.update {
-                    it.copy(
-                        syncing = false,
-                        serverTerm = res.term.ifBlank { it.serverTerm },
-                        notice = if (silent && res.matchedClassName.isNotBlank()) null else msg,
-                        error = null,
-                    )
-                }
-            } catch (ce: CancellationException) {
-                _syncState.update { it.copy(syncing = false) }
-                throw ce
-            } catch (e: Exception) {
-                _syncState.update {
-                    it.copy(
-                        syncing = false,
-                        error = if (silent) null else (e.message ?: "同步服务器考试安排失败，请稍后重试"),
-                    )
-                }
-            }
-        }
-    }
-
-    fun loadClasses(query: String = "") {
-        viewModelScope.launch {
-            _syncState.update { it.copy(loadingClasses = true, error = null) }
-            try {
-                val catalog = examSyncRepo.listClasses(query)
-                _syncState.update {
-                    it.copy(
-                        loadingClasses = false,
-                        serverTerm = catalog.term,
-                        availableClasses = catalog.classes,
-                    )
-                }
-            } catch (ce: CancellationException) {
-                _syncState.update { it.copy(loadingClasses = false) }
-                throw ce
-            } catch (e: Exception) {
-                _syncState.update {
-                    it.copy(
-                        loadingClasses = false,
-                        error = e.message ?: "获取服务器班级列表失败",
-                    )
-                }
             }
         }
     }
@@ -248,9 +197,6 @@ class CountdownViewModel @Inject constructor(
         if (_syncState.value.notice != null) _syncState.update { it.copy(notice = null) }
     }
 
-    fun consumeError() {
-        if (_syncState.value.error != null) _syncState.update { it.copy(error = null) }
-    }
 }
 
 /**
@@ -271,48 +217,36 @@ internal fun partitionCountdowns(
 @Composable
 fun CountdownScreen(
     onBack: () -> Unit,
+    onOpenLogin: (AuthKind) -> Unit,
     viewModel: CountdownViewModel = hiltViewModel(),
 ) {
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
     val items = snapshot.items
     val syncMeta = snapshot.syncMeta
-    val profile by viewModel.studentProfile.collectAsStateWithLifecycle()
+    val examAccess by viewModel.examAccess.collectAsStateWithLifecycle()
     val syncState by viewModel.syncState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val uriHandler = LocalUriHandler.current
+    var browserError by remember { mutableStateOf<String?>(null) }
+    fun openOfficialUrl(url: String) {
+        browserError = null
+        runCatching { uriHandler.openUri(url) }.onFailure {
+            browserError = "无法打开浏览器，请手动访问 $url"
+        }
+    }
     var filter by remember { mutableStateOf<CountdownCategory?>(null) }
     var editing by remember { mutableStateOf<CampusCountdown?>(null) }
     var showCreate by remember { mutableStateOf(false) }
-    var showClassPicker by remember { mutableStateOf(false) }
     var today by remember { mutableStateOf(CampusTime.today()) }
 
-    val activeClassName = remember(syncMeta, profile) {
-        syncMeta?.selectedClassName?.takeIf { it.isNotBlank() }
-            ?: profile?.className?.trim().orEmpty()
-    }
-    val studentId = profile?.studentId?.trim().orEmpty()
-    val serverExamCount = remember(items) { items.count { it.isFromServer } }
-    val modifiedServerCount = remember(items) { items.count { it.isFromServer && it.userModified } }
-    val hasOverrides = modifiedServerCount > 0 || snapshot.dismissedSourceKeys.isNotEmpty()
+    val hasOverrides = items.any { it.isFromServer && it.userModified } || snapshot.dismissedSourceKeys.isNotEmpty()
 
-    LaunchedEffect(activeClassName, studentId) {
-        if (activeClassName.isNotBlank()) {
-            viewModel.maybeAutoSync(activeClassName, studentId)
-        }
-    }
     LaunchedEffect(syncState.notice) {
         val msg = syncState.notice ?: return@LaunchedEffect
         try {
             snackbar.showSnackbar(msg)
         } finally {
             viewModel.consumeNotice()
-        }
-    }
-    LaunchedEffect(syncState.error) {
-        val err = syncState.error ?: return@LaunchedEffect
-        try {
-            snackbar.showSnackbar(err)
-        } finally {
-            viewModel.consumeError()
         }
     }
     LaunchedEffect(Unit) {
@@ -357,32 +291,19 @@ fun CountdownScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 服务器期末考试安排自动同步卡片
-            item(key = "server_exam_sync") {
-                ServerExamSyncCard(
-                    activeClassName = activeClassName,
+            item(key = "zf_exam_sync") {
+                ZfExamSyncCard(
+                    access = examAccess,
                     syncMeta = syncMeta,
                     syncing = syncState.syncing,
-                    serverExamCount = serverExamCount,
-                    modifiedCount = modifiedServerCount,
+                    error = syncState.error,
+                    browserError = browserError,
                     hasOverrides = hasOverrides,
-                    onSync = {
-                        if (activeClassName.isBlank()) {
-                            showClassPicker = true
-                            viewModel.loadClasses()
-                        } else {
-                            viewModel.syncExams(activeClassName, studentId)
-                        }
-                    },
-                    onPickClass = {
-                        showClassPicker = true
-                        viewModel.loadClasses()
-                    },
-                    onResetOverrides = {
-                        if (activeClassName.isNotBlank()) {
-                            viewModel.syncExams(activeClassName, studentId, resetUserOverrides = true)
-                        }
-                    },
+                    onSync = { viewModel.syncExams() },
+                    onResetOverrides = { viewModel.syncExams(resetUserOverrides = true) },
+                    onOpenPortal = { openOfficialUrl(SchoolConfig.PORTAL_HOME) },
+                    onOpenVpn = { openOfficialUrl(SchoolConfig.WEBVPN_BASE) },
+                    onOpenLogin = onOpenLogin,
                 )
             }
 
@@ -495,20 +416,6 @@ fun CountdownScreen(
         }
     }
 
-    if (showClassPicker) {
-        ServerExamClassPickerSheet(
-            currentClassName = activeClassName,
-            serverTerm = syncState.serverTerm.ifBlank { syncMeta?.term.orEmpty() },
-            loading = syncState.loadingClasses,
-            classes = syncState.availableClasses,
-            onDismiss = { showClassPicker = false },
-            onSelectClass = { picked ->
-                showClassPicker = false
-                viewModel.syncExams(className = picked, studentId = studentId)
-            },
-        )
-    }
-
     if (showCreate) {
         CountdownEditorSheet(
             initial = editing,
@@ -592,7 +499,7 @@ private fun CountdownItemCard(
                     )
                     Text(
                         text = when {
-                            days == 0L -> item.time.ifBlank { "即将开始" }
+                            days == 0L -> item.time.ifBlank { if (item.isFromServer) "时间待定" else "即将开始" }
                             days > 0L -> "天后"
                             else -> "天前"
                         },
@@ -621,7 +528,7 @@ private fun CountdownItemCard(
                     )
                     if (item.isFromServer) {
                         StatusPill(
-                            text = if (item.userModified) "已手动修改" else "学校考表",
+                            text = if (item.userModified) "已手动修改" else "正方教务",
                             containerColor = if (item.userModified) {
                                 MaterialTheme.colorScheme.tertiaryContainer
                             } else {
@@ -635,7 +542,8 @@ private fun CountdownItemCard(
                         )
                     }
                 }
-                val dateLine = listOf(item.date, item.time).filter { it.isNotBlank() }.joinToString(" ")
+                val timeLabel = item.time.ifBlank { if (item.isFromServer) "开考时间待定" else "" }
+                val dateLine = listOf(item.date, timeLabel).filter { it.isNotBlank() }.joinToString(" ")
                 Text(
                     text = dateLine,
                     style = MaterialTheme.typography.bodySmall.tabular(),
@@ -722,7 +630,7 @@ private fun CountdownEditorSheet(
             )
             if (initial?.isFromServer == true) {
                 Text(
-                    text = "此条来自服务器考表，手动修改后会自动保护，刷新同步不会覆盖你的改动。",
+                    text = "此条来自正方教务。刷新时保留本学期同一场考试的手动修改。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -858,17 +766,20 @@ private fun CountdownEditorSheet(
 }
 
 @Composable
-private fun ServerExamSyncCard(
-    activeClassName: String,
+private fun ZfExamSyncCard(
+    access: ExamSyncAccess,
     syncMeta: ServerExamSyncMeta?,
     syncing: Boolean,
-    serverExamCount: Int,
-    modifiedCount: Int,
+    error: String?,
+    browserError: String?,
     hasOverrides: Boolean,
     onSync: () -> Unit,
-    onPickClass: () -> Unit,
     onResetOverrides: () -> Unit,
+    onOpenPortal: () -> Unit,
+    onOpenVpn: () -> Unit,
+    onOpenLogin: (AuthKind) -> Unit,
 ) {
+    val canSync = access == ExamSyncAccess.NATIVE
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -883,197 +794,87 @@ private fun ServerExamSyncCard(
                 active = true,
             )
             Text(
-                text = "学校期末考表同步",
+                text = "福外考试安排",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
             )
             if (syncing) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            } else if (syncMeta != null && syncMeta.matchedClassName.isNotBlank()) {
-                StatusPill(
-                    text = "${serverExamCount} 场",
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
             }
         }
-
         Spacer(Modifier.height(6.dp))
-
-        val classLabel = syncMeta?.matchedClassName?.takeIf { it.isNotBlank() } ?: activeClassName
-        val subtitle = when {
-            syncMeta != null && syncMeta.matchedClassName.isNotBlank() -> buildString {
-                if (syncMeta.term.isNotBlank()) append("${syncMeta.term}\n")
-                append("当前班级：${syncMeta.matchedClassName}")
-                if (syncMeta.matchedByStudentId) append(" · 已按学号精准匹配考场")
-                if (modifiedCount > 0) append(" · 已手动修改 $modifiedCount 项")
-            }
-            activeClassName.isNotBlank() -> "已识别学籍班级：$activeClassName，点击同步拉取本班考试与考场。"
-            else -> "登录后将自动按学籍班级与学号同步考表，也可手动选择班级；点任意考场可自行修改。"
-        }
         Text(
-            text = subtitle,
+            text = when {
+                access == ExamSyncAccess.PORTAL_CONNECTED -> "已登录 i福外，连接正方教务后可同步考试。"
+                access == ExamSyncAccess.PORTAL_REQUIRED -> "登录正方教务，同步本学期的考试安排。"
+                syncMeta == null -> "同步当前教务账号本学期的考试安排。"
+                syncMeta.serverRowCount == 0 -> "${syncMeta.term} · 教务暂无考试安排"
+                else -> "${syncMeta.term} · 上次同步 ${syncMeta.serverRowCount} 场"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-
-        Spacer(Modifier.height(12.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Button(
-                onClick = onSync,
-                enabled = !syncing,
-                shape = CorporateButtonShape,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = when {
-                        syncing -> "同步中…"
-                        classLabel.isBlank() -> "选择班级同步"
-                        else -> "同步考表"
-                    },
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            HyperSecondaryButton(
-                onClick = onPickClass,
-                enabled = !syncing,
-                shape = CorporateButtonShape,
-            ) {
-                Text(
-                    text = if (classLabel.isBlank()) "班级列表" else "切换班级",
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
-            if (hasOverrides && activeClassName.isNotBlank()) {
-                HyperSecondaryButton(
-                    onClick = onResetOverrides,
-                    enabled = !syncing,
-                    shape = CorporateButtonShape,
-                ) {
-                    Text("恢复原表", maxLines = 1, softWrap = false)
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ServerExamClassPickerSheet(
-    currentClassName: String,
-    serverTerm: String,
-    loading: Boolean,
-    classes: List<ServerExamClassOption>,
-    onDismiss: () -> Unit,
-    onSelectClass: (String) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(classes, query) {
-        val q = query.trim()
-        if (q.isEmpty()) classes
-        else classes.filter {
-            it.className.contains(q, ignoreCase = true) ||
-                it.classKey.contains(q, ignoreCase = true)
-        }
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
             Text(
-                text = "选择考试班级",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
+                text = "上次同步未完成：$error",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
             )
-            if (serverTerm.isNotBlank()) {
+        }
+        if (browserError != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(browserError, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        syncMeta?.undatedExams?.takeIf { it.isNotEmpty() }?.let { undated ->
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "日期待定（不计入倒计时）",
+                style = MaterialTheme.typography.labelMedium,
+            )
+            for (exam in undated) {
                 Text(
-                    text = serverTerm,
+                    text = listOf(exam.courseName, exam.timeText, exam.room)
+                        .filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            HyperTextField(
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("搜索班级名称（如：25物联网、26软件）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            when {
-                loading -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(180.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator()
-                    }
-                }
-                classes.isEmpty() -> {
-                    Text(
-                        text = "服务器暂未发布考试安排表，请等待管理员在监控台上传 .xlsx 文件。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                }
-                filtered.isEmpty() -> {
-                    Text(
-                        text = "未找到包含「$query」的班级。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 24.dp),
-                    )
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 360.dp),
-                        contentPadding = PaddingValues(bottom = 20.dp),
-                    ) {
-                        items(filtered, key = { it.classKey }) { item ->
-                            val selected = item.className == currentClassName || item.classKey == currentClassName
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(AppRadii.Control))
-                                    .clickable { onSelectClass(item.className) }
-                                    .padding(horizontal = 12.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Text(
-                                    text = item.className,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                StatusPill(
-                                    text = "${item.examCount} 场",
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                        }
-                    }
-                }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(
+            onClick = { access.primaryAction(onSync, onOpenLogin) },
+            enabled = !syncing,
+            shape = CorporateButtonShape,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(when {
+                syncing -> "同步中…"
+                canSync -> "同步考试"
+                else -> "登录正方教务"
+            })
+        }
+        if (canSync && hasOverrides) {
+            HyperSecondaryButton(
+                onClick = onResetOverrides,
+                enabled = !syncing,
+                shape = CorporateButtonShape,
+            ) {
+                Text("恢复教务原表")
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "门户个人中心：我的服务 → 考试查询。浏览器查询不会自动导入考试；若连接不安全，请使用官方 VPN。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(modifier = Modifier.fillMaxWidth()) {
+            TextButton(onClick = onOpenPortal, modifier = Modifier.weight(1f)) {
+                Text("i福外查考试")
+            }
+            TextButton(onClick = onOpenVpn, modifier = Modifier.weight(1f)) {
+                Text("官方 VPN")
             }
         }
     }

@@ -328,7 +328,7 @@ class CampusCodeViewModel @Inject constructor(
             try {
                 wanxiaoCardRepository.loginWithSms(phone, smsCode)
                 campusCodeRepository.resetSession()
-                local.update { it.copy(actionBusy = false, snackbarMessage = "已绑定完美校园，正在加载吉职码") }
+                local.update { it.copy(actionBusy = false, snackbarMessage = "已绑定校园卡账号，正在加载福外码") }
                 loadInitial(forceSessionBootstrap = true)
             } catch (e: StaleSessionException) {
                 local.update { it.copy(actionBusy = false) }
@@ -347,7 +347,7 @@ class CampusCodeViewModel @Inject constructor(
             try {
                 wanxiaoCardRepository.loginWithPassword(phone, password, saveForAutoRenew)
                 campusCodeRepository.resetSession()
-                local.update { it.copy(actionBusy = false, snackbarMessage = "已绑定完美校园，正在加载吉职码") }
+                local.update { it.copy(actionBusy = false, snackbarMessage = "已绑定校园卡账号，正在加载福外码") }
                 loadInitial(forceSessionBootstrap = true)
             } catch (e: StaleSessionException) {
                 local.update { it.copy(actionBusy = false) }
@@ -540,7 +540,7 @@ fun CampusCodeScreen(
                 colors = appTopBarColors(),
                 title = {
                     Text(
-                        text = "吉职码",
+                        text = "福外码",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -593,7 +593,7 @@ fun CampusCodeScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
                             Text(
-                                text = "正在获取实时吉职码…",
+                                text = "正在获取实时福外码…",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -660,7 +660,7 @@ fun CampusCodeScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "尚未加载吉职码",
+                                    text = "尚未加载福外码",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
@@ -670,13 +670,13 @@ fun CampusCodeScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Button(onClick = { viewModel.loadInitial(forceSessionBootstrap = true) }) {
-                                    Text("获取吉职码")
+                                    Text("获取福外码")
                                 }
                             }
                         }
                     } else {
                         ErrorStateCard(
-                            title = "吉职码获取失败",
+                            title = "福外码获取失败",
                             message = state.error.orEmpty(),
                             primaryLabel = "重新获取",
                             onPrimary = { viewModel.loadInitial(forceSessionBootstrap = true) },
@@ -723,7 +723,7 @@ private fun LiveQrCodeCard(
 
     val progress = (remainingSec.toFloat() / payload.refreshSeconds.coerceAtLeast(1).toFloat())
         .coerceIn(0f, 1f)
-    val identity = payload.userInfo.displayIdentity.ifBlank { "吉安职业技术学院 · 校园码" }
+    val identity = payload.userInfo.displayIdentity.ifBlank { "福州外语外贸学院 · 校园码" }
 
     BentoCard(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -785,7 +785,7 @@ private fun LiveQrCodeCard(
                     if (bmp != null) {
                         Image(
                             bitmap = bmp,
-                            contentDescription = "吉职码动态二维码，轻点可立即刷新",
+                            contentDescription = "福外码动态二维码，轻点可立即刷新",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1058,12 +1058,12 @@ private fun WanxiaoBindCard(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "绑定完美校园账号",
+                        text = "绑定校园卡账号",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "吉职码与校园卡共用完美校园账号，绑定一次即可实时刷码",
+                        text = "福外码与校园卡共用校园卡账号，绑定一次即可实时刷码",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1134,7 +1134,7 @@ private fun WanxiaoBindCard(
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("验证并打开吉职码")
+                    Text("验证并打开福外码")
                 }
             } else {
                 HyperTextField(
@@ -1178,7 +1178,7 @@ private fun WanxiaoBindCard(
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("登录并打开吉职码")
+                    Text("登录并打开福外码")
                 }
             }
         }
@@ -1205,7 +1205,7 @@ private fun VcardSmsVerifyCard(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "首次在本机开启吉职码，需完成一卡通预留手机号安全核验。",
+                text = "首次在本机开启福外码，需完成一卡通预留手机号安全核验。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1283,7 +1283,7 @@ private fun VcardPasswordActivateCard(
                 fontWeight = FontWeight.Bold,
             )
             val description = tips.takeIf { it.isNotEmpty() }?.joinToString("\n")
-                ?: "请输入 6 位校园卡查询 / 消费密码以激活本机吉职码（密码经 RSA 加密传输，本地不留存）。"
+                ?: "请输入 6 位校园卡查询 / 消费密码以激活本机福外码（密码经 RSA 加密传输，本地不留存）。"
             Text(
                 text = description,
                 style = MaterialTheme.typography.bodySmall,
@@ -1327,7 +1327,7 @@ private fun VcardPasswordActivateCard(
                     )
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("激活并生成吉职码")
+                Text("激活并生成福外码")
             }
         }
     }

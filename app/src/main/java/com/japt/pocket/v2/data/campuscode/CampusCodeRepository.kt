@@ -116,10 +116,12 @@ class CampusCodeRepository @Inject constructor(
     }
 
     /**
-     * 首页/工具页后台静默预热 ecardh5 会话（仅建立 Cookie 与 userInfo，不提前拉取动态码），
-     * 让用户点进「吉职码」时只需 1 次 `vcard_pay_code` 请求即可出码。
+     * 首页/工具页后台静默预热 ecardh5 会话（仅建立 Cookie 与 userInfo，不提前拉取动态码）。
+     * 当 `SchoolConfig.WANXIAO_SCHOOL_CODE` 为空（如福外使用易校园/校付宝模式）时直接跳过，
+     * 不发起任何 `17wanxiao.com` 请求。
      */
     suspend fun prewarmSessionIfConnected() = withContext(Dispatchers.IO) {
+        if (!isWanxiaoCampusCodeEnabled()) return@withContext
         if (!wanxiaoCardRepository.hasLoginSession()) return@withContext
         runCatching {
             sessionMutex.withLock {
@@ -131,11 +133,12 @@ class CampusCodeRepository @Inject constructor(
     }
 
     /**
-     * 完整加载或重建吉职码会话并获取最新动态码。
+     * 完整加载或重建校园码会话并获取最新动态码。
      * 若学校要求预留手机号短信核验或 6 位校园卡消费密码激活，返回对应状态由 UI 原生承接。
      */
     suspend fun loadOrRefreshCode(forceSessionBootstrap: Boolean = false): CampusCodeStep =
         withContext(Dispatchers.IO) {
+            requireWanxiaoCampusCodeEnabled()
             sessionMutex.withLock {
                 reconcileAccountBoundary()
                 if (forceSessionBootstrap || !sessionReady || cachedUserInfo == null) {
@@ -147,6 +150,7 @@ class CampusCodeRepository @Inject constructor(
 
     /** 定时器或轻点二维码触发的轻量刷新：会话已暖时仅发 1 次 `vcard_pay_code`。 */
     suspend fun refreshPayCodeOnly(): CampusCodeStep = withContext(Dispatchers.IO) {
+        requireWanxiaoCampusCodeEnabled()
         sessionMutex.withLock {
             reconcileAccountBoundary()
             val userInfo = cachedUserInfo
@@ -176,6 +180,7 @@ class CampusCodeRepository @Inject constructor(
 
     /** 发送一卡通预留手机号安全核验短信（`SEND_VCARD_SMS`）。 */
     suspend fun sendVcardSms(mobile: String): String = withContext(Dispatchers.IO) {
+        requireWanxiaoCampusCodeEnabled()
         val clean = mobile.trim()
         if (clean.length != 11) throw AppError.Parse("请输入 11 位一卡通预留手机号")
         sessionMutex.withLock {
@@ -199,6 +204,7 @@ class CampusCodeRepository @Inject constructor(
 
     /** 提交一卡通预留手机号核验短信（`VALIDATE_VCARD_SMS`），验证通过后自动继续出码。 */
     suspend fun validateVcardSms(smsCode: String): CampusCodeStep = withContext(Dispatchers.IO) {
+        requireWanxiaoCampusCodeEnabled()
         val clean = smsCode.trim()
         if (clean.length < 4) throw AppError.Parse("请输入收到的短信验证码")
         sessionMutex.withLock {
@@ -214,6 +220,7 @@ class CampusCodeRepository @Inject constructor(
 
     /** 使用 6 位校园卡查询/消费密码 RSA 加密激活当前设备（`VCARD_ACTIVATE_ENCRYPT`）。 */
     suspend fun activateWithCardPassword(password: String): CampusCodeStep = withContext(Dispatchers.IO) {
+        requireWanxiaoCampusCodeEnabled()
         val cleanPwd = password.trim()
         if (cleanPwd.length < 6) throw AppError.Parse("请输入 6 位校园卡消费密码")
         sessionMutex.withLock {
@@ -252,6 +259,10 @@ class CampusCodeRepository @Inject constructor(
      * 仅在吉职码前台展示期间收集；离开页面取消协程即自动断开 WebSocket。
      */
     fun observePayResults(schoolId: String, fullOutId: String): Flow<CampusCodePayResult> = callbackFlow {
+        if (!isWanxiaoCampusCodeEnabled()) {
+            close()
+            return@callbackFlow
+        }
         val sid = schoolId.trim()
         val oid = fullOutId.trim()
         if (sid.isBlank() || oid.isBlank()) {
@@ -316,6 +327,7 @@ class CampusCodeRepository @Inject constructor(
     }
 
     private suspend fun bootstrapEcardSessionLocked(allowTokenRenew: Boolean) {
+        requireWanxiaoCampusCodeEnabled()
         val tag = wanxiaoCardRepository.currentAccountTag()
             ?: throw AppError.ReLoginRequired("请先绑定完美校园账号后使用吉职码")
         val casEpoch = authSession.currentCasAccountEpoch()
@@ -525,6 +537,17 @@ class CampusCodeRepository @Inject constructor(
             throw e
         } catch (e: IOException) {
             throw AppError.Network("$errPrefix：${TransportFailure.userReason(e)}", e)
+        }
+    }
+
+    private fun isWanxiaoCampusCodeEnabled(): Boolean =
+        SchoolConfig.WANXIAO_SCHOOL_CODE.isNotBlank()
+
+    private fun requireWanxiaoCampusCodeEnabled() {
+        if (!isWanxiaoCampusCodeEnabled()) {
+            throw AppError.NotConfigured(
+                "${SchoolConfig.SCHOOL_SHORT_NAME}使用${SchoolConfig.CAMPUS_CARD_PLATFORM_NAME}，未接入完美校园${SchoolConfig.SCHOOL_CAMPUS_CODE_NAME}接口"
+            )
         }
     }
 

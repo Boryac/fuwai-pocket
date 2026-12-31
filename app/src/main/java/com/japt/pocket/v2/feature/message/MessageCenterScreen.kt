@@ -93,6 +93,7 @@ import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.message.AffairCounts
+import com.japt.pocket.v2.data.message.FuistMessageReadiness
 import com.japt.pocket.v2.data.message.MessageCenterErrorPolicy
 import com.japt.pocket.v2.data.message.MessageCenterRepository
 import com.japt.pocket.v2.data.message.MessageCenterRequestPolicy
@@ -105,6 +106,7 @@ import com.japt.pocket.v2.data.portal.PortalAffairRepository
 import com.japt.pocket.v2.data.portal.PortalFlowStep
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.japt.pocket.v2.core.config.SchoolConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -120,7 +122,11 @@ import javax.inject.Inject
 
 data class MessageCenterUiState(
     val casConnected: Boolean = false,
+    val nativeAvailable: Boolean = SchoolConfig.PORTAL_BASE.isNotBlank(),
     val requiresLogin: Boolean = false,
+    val roleReadiness: FuistMessageReadiness? = null,
+    val roleReadinessLoading: Boolean = false,
+    val roleReadinessError: String? = null,
     val snapshot: MessageCenterSnapshot = MessageCenterSnapshot(),
     val affairTab: AffairTab = AffairTab.TODO,
     val affairs: List<PortalAffairItem> = emptyList(),
@@ -138,20 +144,25 @@ data class MessageCenterUiState(
 )
 
 @HiltViewModel
-class MessageCenterViewModel @Inject constructor(
+class MessageCenterViewModel internal constructor(
     private val authSession: AuthSessionController,
     private val msgRepo: MessageCenterRepository,
     private val affairRepo: PortalAffairRepository,
+    private val nativeAvailable: Boolean,
+    private val affairAvailable: Boolean,
 ) : ViewModel() {
+    @Inject constructor(authSession: AuthSessionController, msgRepo: MessageCenterRepository, affairRepo: PortalAffairRepository) :
+        this(authSession, msgRepo, affairRepo, SchoolConfig.PORTAL_BASE.isNotBlank(), SchoolConfig.bpmConfigured)
 
     private val _state = MutableStateFlow(
-        MessageCenterUiState(casConnected = authSession.isConnected(AuthKind.CAS)),
+        MessageCenterUiState(casConnected = authSession.isConnected(AuthKind.CAS), nativeAvailable = nativeAvailable),
     )
     val state: StateFlow<MessageCenterUiState> = _state.asStateFlow()
 
     private var refreshJob: Job? = null
     private var tabJob: Job? = null
     private var detailJob: Job? = null
+    private var readinessJob: Job? = null
     private var refreshSeq = 0L
     private var affairSeq = 0L
     private var detailSeq = 0L
@@ -160,6 +171,7 @@ class MessageCenterViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            if (!nativeAvailable) return@launch
             msgRepo.observeSnapshot().collect { cached ->
                 val snap = cached?.value ?: return@collect
                 _state.update { cur ->
@@ -182,6 +194,11 @@ class MessageCenterViewModel @Inject constructor(
                 val accountChanged = lastCasEpoch != Long.MIN_VALUE && epoch != lastCasEpoch
                 lastCasVersion = ver
                 lastCasEpoch = epoch
+                if (changed || accountChanged || !connected) {
+                    readinessJob?.cancel()
+                    readinessJob = null
+                    _state.update { it.copy(roleReadiness = null, roleReadinessLoading = false, roleReadinessError = null) }
+                }
                 if (accountChanged) {
                     // 换号/退出：旧账号在途的刷新、tab、详情请求全部作废并清空页面态。
                     refreshSeq++
@@ -193,7 +210,7 @@ class MessageCenterViewModel @Inject constructor(
                     tabJob = null
                     detailJob?.cancel()
                     detailJob = null
-                    _state.value = MessageCenterUiState(casConnected = connected)
+                    _state.value = MessageCenterUiState(casConnected = connected, nativeAvailable = nativeAvailable)
                 } else {
                     _state.update {
                         it.copy(
@@ -202,7 +219,7 @@ class MessageCenterViewModel @Inject constructor(
                         )
                     }
                 }
-                if (connected) {
+                if (connected && nativeAvailable) {
                     refresh(silent = !changed && !accountChanged && _state.value.updatedAtMillis > 0L)
                 }
             }
@@ -227,8 +244,32 @@ class MessageCenterViewModel @Inject constructor(
             activeTab = _state.value.affairTab.name,
         )
 
+    fun checkRoleReadiness() {
+        if (_state.value.nativeAvailable || !_state.value.casConnected || _state.value.roleReadinessLoading ||
+            !authSession.isConnected(AuthKind.CAS)) return
+        val epoch = authSession.currentCasAccountEpoch()
+        val session = authSession.casSessionVersion.value
+        fun isCurrent() = epoch == authSession.currentCasAccountEpoch() &&
+            session == authSession.casSessionVersion.value && authSession.isConnected(AuthKind.CAS)
+        _state.update { it.copy(roleReadiness = null, roleReadinessLoading = true, roleReadinessError = null) }
+        readinessJob = viewModelScope.launch {
+            try {
+                val result = msgRepo.checkFuistRoleReadiness()
+                if (isCurrent()) {
+                    _state.update { it.copy(roleReadiness = result, roleReadinessLoading = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (isCurrent()) {
+                    _state.update { it.copy(roleReadinessLoading = false, roleReadinessError = "暂无法确认入口，请使用学校官方门户") }
+                }
+            }
+        }
+    }
+
     fun refresh(silent: Boolean = false) {
-        if (!_state.value.casConnected) return
+        if (!nativeAvailable || !_state.value.casConnected) return
         val tab = _state.value.affairTab
         val epoch = authSession.currentCasAccountEpoch()
         val seq = ++refreshSeq
@@ -256,7 +297,7 @@ class MessageCenterViewModel @Inject constructor(
             try {
                 coroutineScope {
                     val msgResultTask = async { captureOutcome { msgRepo.refresh() } }
-                    val affairResultTask = async { captureOutcome { affairRepo.refresh(tab) } }
+                    val affairResultTask = async { if (affairAvailable) captureOutcome { affairRepo.refresh(tab) } else Result.failure(AppError.NotConfigured("事务审批未适配")) }
                     val msgResult = msgResultTask.await()
                     val affairResult = affairResultTask.await()
                     val msgFailure = msgResult.exceptionOrNull()
@@ -271,7 +312,7 @@ class MessageCenterViewModel @Inject constructor(
                         val tabStillCurrent = affairToken == affairSeq && cur.affairTab == tab
                         val messagesError = if (merged != null) merged.messagesError else msgFailure
                         val todosError = if (merged != null) merged.todosError else msgFailure
-                        val countsError = if (merged != null) merged.countsError else msgFailure
+                        val countsError = if (!affairAvailable) null else if (merged != null) merged.countsError else msgFailure
                         val todoText = listOfNotNull(
                             todosError?.let { MessageCenterErrorPolicy.userMessage(it) },
                             countsError?.let { "待办数量：${MessageCenterErrorPolicy.userMessage(it)}" },
@@ -311,6 +352,7 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun selectAffairTab(tab: AffairTab) {
+        if (!nativeAvailable || !affairAvailable) return
         _state.update {
             it.copy(
                 affairTab = tab,
@@ -358,6 +400,7 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun openMessage(item: PortalMessageItem) {
+        if (!nativeAvailable) return
         detailJob?.cancel()
         val seq = ++detailSeq
         val epoch = authSession.currentCasAccountEpoch()
@@ -410,6 +453,7 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun markAllRead() {
+        if (!nativeAvailable) return
         val epoch = authSession.currentCasAccountEpoch()
         viewModelScope.launch {
             try {
@@ -433,6 +477,7 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun markTodoRead(item: UnifiedTodoItem) {
+        if (!nativeAvailable) return
         val epoch = authSession.currentCasAccountEpoch()
         viewModelScope.launch {
             try {
@@ -454,6 +499,7 @@ class MessageCenterViewModel @Inject constructor(
     }
 
     fun loadAffairFlow(item: PortalAffairItem) {
+        if (!nativeAvailable || !affairAvailable) return
         val cur = _state.value
         if (item.id in cur.flowStepsById || item.id in cur.loadingFlowIds) return
         val epoch = authSession.currentCasAccountEpoch()
@@ -496,6 +542,10 @@ class MessageCenterViewModel @Inject constructor(
         Result.failure(e)
     }
 
+    fun showToast(message: String) {
+        _state.update { it.copy(toastMessage = message) }
+    }
+
     fun clearToast() {
         _state.update { it.copy(toastMessage = null) }
     }
@@ -528,14 +578,24 @@ fun MessageCenterScreen(
         if (unreadOnly) state.snapshot.messages.filter { !it.isRead } else state.snapshot.messages
     }
 
+    fun openOfficialUrl(url: String) {
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { viewModel.showToast("无法打开学校门户，请使用浏览器访问") }
+    }
+    val openOfficialMessages: () -> Unit = {
+        openOfficialUrl("${SchoolConfig.PORTAL_ORIGIN}/my-message/station/unread")
+    }
+    val openOfficialTodos: () -> Unit = {
+        openOfficialUrl("${SchoolConfig.PORTAL_ORIGIN}/transaction-center/commit/todo")
+    }
     val handleTodoClick: (UnifiedTodoItem) -> Unit = { todo ->
-        viewModel.markTodoRead(todo)
-        if (todo.processId.isNotBlank()) {
-            onOpenBpmForm(todo.processId, todo.title)
-        } else if (todo.url.startsWith("http://") || todo.url.startsWith("https://")) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url)))
-            }
+        when {
+            state.nativeAvailable && SchoolConfig.bpmConfigured && todo.processId.isNotBlank() ->
+                onOpenBpmForm(todo.processId, todo.title)
+            state.nativeAvailable && todo.url.startsWith("https://") ->
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(todo.url))) }
+                    .onFailure { viewModel.showToast("无法打开待办链接") }.let { }
+            else -> openOfficialTodos()
         }
     }
 
@@ -549,7 +609,7 @@ fun MessageCenterScreen(
                     AppleGlassBackButton(onBack)
                 },
                 actions = {
-                    if (state.casConnected && selectedTab == 1 && state.snapshot.unreadCount > 0) {
+                    if (state.nativeAvailable && state.casConnected && selectedTab == 1 && state.snapshot.unreadCount > 0) {
                         TextButton(onClick = viewModel::markAllRead) {
                             MorphIcon(AppIcons.DoneAll, contentDescription = null, size = 18.dp)
                             Spacer(Modifier.width(4.dp))
@@ -582,16 +642,31 @@ fun MessageCenterScreen(
                     onClick = { selectedTab = 1 },
                     text = { Text("校内消息$unreadSuffix") },
                 )
-                val todoTotal = state.snapshot.todos.size + state.affairs.size
+                val todoTotal = state.snapshot.todos.size + if (com.japt.pocket.v2.core.config.SchoolConfig.bpmConfigured) state.affairs.size else 0
                 val todoSuffix = todoTotal.takeIf { it > 0 }?.let { " ($it)" }.orEmpty()
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("待办与审批$todoSuffix") },
+                    text = { Text("待办$todoSuffix") },
                 )
             }
 
-            if (selectedTab != 0 && (!state.casConnected || state.requiresLogin)) {
+            if (selectedTab != 0 && !state.nativeAvailable) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    OfficialInboxAvailabilityCard(
+                        state = state,
+                        onCheck = viewModel::checkRoleReadiness,
+                        onOpenLogin = { onOpenLogin(AuthKind.CAS) },
+                        onOpenMessages = openOfficialMessages,
+                        onOpenTodos = openOfficialTodos,
+                        showMessages = selectedTab == 1,
+                        showTodos = selectedTab == 2,
+                    )
+                }
+            } else if (selectedTab != 0 && (!state.casConnected || state.requiresLogin)) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -601,7 +676,7 @@ fun MessageCenterScreen(
                     EmptyStateCard(
                         icon = AppIcons.MarkEmailUnread,
                         title = "请先登录校园账号",
-                        message = "登录后查看校内消息与待办审批；「全部聚合」仍可离线查看考试、快递与水电提醒",
+                        message = "登录后查看校内消息与待办；聚合页可查看已缓存的考试与快递提醒",
                         actionLabel = "去登录",
                         onAction = { onOpenLogin(AuthKind.CAS) },
                     )
@@ -610,7 +685,7 @@ fun MessageCenterScreen(
                 HyperPullToRefreshBox(
                     loading = state.loading,
                     onRefresh = { viewModel.refresh(silent = false) },
-                    enabled = state.casConnected,
+                    enabled = state.nativeAvailable && state.casConnected,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     AnimatedContent(
@@ -635,6 +710,10 @@ fun MessageCenterScreen(
                                 onOpenNotificationSettings = onOpenNotificationSettings,
                                 onOpenPortalMessage = viewModel::openMessage,
                                 onOpenTodo = handleTodoClick,
+                                onOpenOfficialMessages = openOfficialMessages,
+                                onOpenOfficialTodos = openOfficialTodos,
+                                onCheckRoleReadiness = viewModel::checkRoleReadiness,
+                                onOpenLogin = { onOpenLogin(AuthKind.CAS) },
                             )
                             1 -> MessagesListPane(
                                 messages = filteredMessages,
@@ -866,7 +945,7 @@ private fun TodosAndAffairsPane(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (affairCounts.hasAny) {
+        if (com.japt.pocket.v2.core.config.SchoolConfig.bpmConfigured && affairCounts.hasAny) {
             item(key = "affair_counts") {
                 PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
@@ -907,7 +986,7 @@ private fun TodosAndAffairsPane(
         if (todoError != null) {
             item(key = "todo_err") {
                 if (todos.isEmpty()) {
-                    val knownCount = affairCounts.todo
+                    val knownCount = affairCounts.todo.takeIf { com.japt.pocket.v2.core.config.SchoolConfig.bpmConfigured }
                     SectionErrorNotice(
                         title = when {
                             knownCount == 0 -> "当前没有待办，明细服务暂未更新"
@@ -964,6 +1043,8 @@ private fun TodosAndAffairsPane(
                 }
             }
         }
+
+        if (!com.japt.pocket.v2.core.config.SchoolConfig.bpmConfigured) return@LazyColumn
 
         item(key = "affair_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1109,6 +1190,53 @@ private fun SectionErrorNotice(title: String, message: String) {
         ) {
             Text(text = title, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             Text(text = message, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+
+@Composable
+internal fun OfficialInboxAvailabilityCard(
+    state: MessageCenterUiState,
+    onCheck: () -> Unit,
+    onOpenLogin: () -> Unit,
+    onOpenMessages: () -> Unit,
+    onOpenTodos: () -> Unit,
+    showMessages: Boolean = true,
+    showTodos: Boolean = true,
+) {
+    BentoCard(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("个人校内消息与待办暂未接入", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text("本应用尚不能读取个人消息或待办，不代表没有新消息。可在学校官方门户查看。",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.casConnected) {
+                Button(onClick = onCheck, enabled = !state.roleReadinessLoading, modifier = Modifier.fillMaxWidth()) {
+                    if (state.roleReadinessLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (state.roleReadinessLoading) "正在检查入口" else "检查学校入口")
+                }
+                Text("仅核对当前账号的菜单入口，不读取内容或修改已读状态。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                state.roleReadiness?.let { result ->
+                    val status = if (!result.verified) "未能确认当前账号入口" else {
+                        listOf(
+                            if (result.messageMenuEnabled) "已确认消息菜单" else "未确认消息菜单",
+                            if (result.todoMenuEnabled) "已确认待办菜单" else "未确认待办菜单",
+                        ).joinToString(" · ")
+                    }
+                    Text(status, style = MaterialTheme.typography.bodySmall)
+                    if (result.verified) Text("仅验证菜单；内容接口仍未验证。",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                state.roleReadinessError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            } else {
+                TextButton(onClick = onOpenLogin) { Text("登录后检查学校入口") }
+            }
+            if (showMessages) TextButton(onClick = onOpenMessages) { Text("打开官方校内消息") }
+            if (showTodos) TextButton(onClick = onOpenTodos) { Text("打开官方待办") }
         }
     }
 }

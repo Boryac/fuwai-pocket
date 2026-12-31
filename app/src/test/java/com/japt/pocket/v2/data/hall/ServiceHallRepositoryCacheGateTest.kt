@@ -52,6 +52,18 @@ class ServiceHallRepositoryCacheGateTest {
     }
 
     @Test
+    fun unconfiguredFuistHallDoesNotReadOrWriteLegacySources() = runBlocking {
+        val f = SessionCacheFixture()
+        val portal = mockk<PortalClient>(relaxed = true)
+        val swzx = mockk<SwzxAppClient>(relaxed = true)
+        val repo = ServiceHallRepository(portal, swzx, f.cacheStore, f.controller)
+        assertTrue(repo.refreshAllOutcome() is ServiceHallRefreshOutcome.Failed)
+        io.mockk.coVerify(exactly = 0) { portal.get(any(), any()) }
+        io.mockk.coVerify(exactly = 0) { swzx.get(any(), any(), any()) }
+        assertNull(f.cacheStore.get(ServiceHallRepository.CACHE_KEY, ServiceHallSnapshot.serializer()))
+    }
+
+    @Test
     fun signOutWaitsForInFlightHallCacheWriteAndLeavesNoStaleSnapshot() = runBlocking {
         val f = SessionCacheFixture()
         val repo = newRepository(f)
@@ -63,7 +75,7 @@ class ServiceHallRepositoryCacheGateTest {
                 assertTrue(release.await(5, TimeUnit.SECONDS))
             }
         }
-        val refreshJob = async(Dispatchers.IO) { repo.refreshAllOutcome() }
+        val refreshJob = async(Dispatchers.IO) { repo.refreshAllOutcome(nativeConfigured = true) }
         try {
             assertTrue(entered.await(5, TimeUnit.SECONDS))
             val signOut = async(Dispatchers.IO) { f.controller.signOut(AuthKind.CAS) }

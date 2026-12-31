@@ -66,11 +66,11 @@ private data class DisclaimerClause(
 private val DisclaimerClauses = listOf(
     DisclaimerClause(
         title = "1. 第三方非官方软件声明",
-        body = "「吉通」是由个人开发者（笑一个）维护的第三方开源校园效率工具，与学校官方、教务系统、完美校园、趣智校园、胖乖生活及各快递平台均无任何隶属、合作或官方授权关系。",
+        body = "「福外口袋」是基于开源项目 japt-pocket（MIT）与 Mju-tool（MIT）二次开发的第三方非官方校园效率工具，与福州外语外贸学院、易校园（校付宝）、小依洗衣、胖乖生活及各快递平台均无隶属、合作或官方授权关系。",
     ),
     DisclaimerClause(
         title = "2. 数据安全与网络传输说明",
-        body = "你的校园账号、密码与登录会话仅使用 Android Keystore 加密存储在本机，教务、门户、水电与快递等业务请求均由本机直接访问对应服务接口，不经过作者中转；仅校园聊天、期末考表同步与应用公告功能会连接开发者自建服务器。",
+        body = "凭据与会话使用 EncryptedSharedPreferences（Android Keystore MasterKey）保存在本机沙盒，且已关闭系统云端备份（allowBackup=false）。教务、门户、小依洗衣与快递等请求由本机直连对应服务接口，滑块验证由你本人手动完成；实际安全性仍受设备系统与解锁状态影响。",
     ),
     DisclaimerClause(
         title = "3. 接口变动与服务可用性风险",
@@ -136,7 +136,7 @@ fun FirstLaunchDisclaimerDialog(
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = if (readOnly) "免责声明" else "欢迎使用吉通",
+                            text = if (readOnly) "免责声明" else "欢迎使用福外口袋",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                             color = scheme.onSurface,
@@ -149,31 +149,39 @@ fun FirstLaunchDisclaimerDialog(
                     }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .clip(innerShape)
-                        .background(scheme.surfaceContainer)
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    DisclaimerClauses.forEach { clause ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = clause.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = scheme.onSurface,
-                            )
-                            Text(
-                                text = clause.body,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = scheme.onSurfaceVariant,
-                            )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .clip(innerShape)
+                            .background(scheme.surfaceContainer)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DisclaimerClauses.forEach { clause ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = clause.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = scheme.onSurface,
+                                )
+                                Text(
+                                    text = clause.body,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = scheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
+                    Text(
+                        text = "可上下滑动查看全部条款",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
                 }
 
                 if (readOnly) {

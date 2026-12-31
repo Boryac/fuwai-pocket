@@ -119,6 +119,14 @@ sealed interface AppDestination {
     @Serializable
     data object QiekjLife : AppDestination
 
+    /** 小依洗衣（福州外语外贸学院宿舍共享洗衣服务，恰同学）。 */
+    @Serializable
+    data object Xiaoyi : AppDestination
+
+    /** 易校园（校付宝 / 福州外语外贸学院服务号）校园卡与生活服务入口。 */
+    @Serializable
+    data object YiXiaoyuan : AppDestination
+
     @Serializable
     data class QrScan(
         val purpose: String = "generic",

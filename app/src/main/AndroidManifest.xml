@@ -13,28 +13,17 @@
         android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- 闪开充电：仅用户主动点击“定位我的位置”时申请一次粗略/精确位置，不申请后台定位。 -->
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <uses-feature
-        android:name="android.hardware.location"
-        android:required="false" />
-
-    <!-- 按需申请：仅在用户点击扫码或扫描/连接趣智蓝牙水表时申请 -->
+    <!-- 按需申请：仅在用户点击扫码时申请相机权限 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-permission android:name="android.permission.CAMERA" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <!-- Android 11+ 包可见性声明：支持精准一键唤起支付宝/微信小程序及官方水电/热水/胖乖客户端完成安全充值 -->
     <queries>
         <package android:name="com.eg.android.AlipayGphone" />
         <package android:name="com.tencent.mm" />
+        <package android:name="cn.com.yunma.school.app" />
+        <package android:name="com.sys.washmashine" />
         <package android:name="com.newcapec.mobile.ncp" />
-        <package android:name="com.klcxkj.zqxy" />
         <package android:name="com.qiekj.user" />
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -47,10 +36,6 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="wanxiao" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <data android:scheme="qzxy" />
         </intent>
     </queries>
 
@@ -83,7 +68,7 @@
         <receiver
             android:name=".widgets.ScheduleWidgetProvider"
             android:exported="true"
-            android:label="课表 · 吉通">
+            android:label="课表 · 福外口袋">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.japt.pocket.v2.action.WIDGET_REFRESH" />
@@ -96,7 +81,7 @@
         <receiver
             android:name=".widgets.ParcelWidgetProvider"
             android:exported="true"
-            android:label="取件 · 吉通">
+            android:label="取件 · 福外口袋">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.japt.pocket.v2.action.WIDGET_REFRESH" />
@@ -109,7 +94,7 @@
         <receiver
             android:name=".widgets.CampusOverviewWidgetProvider"
             android:exported="true"
-            android:label="校园概览 · 吉通">
+            android:label="校园概览 · 福外口袋">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.japt.pocket.v2.action.WIDGET_REFRESH" />
@@ -122,7 +107,7 @@
         <receiver
             android:name=".widgets.CountdownWidgetProvider"
             android:exported="true"
-            android:label="倒计时 · 吉通">
+            android:label="倒计时 · 福外口袋">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
                 <action android:name="com.japt.pocket.v2.action.WIDGET_REFRESH" />

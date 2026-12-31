@@ -100,6 +100,7 @@ import com.japt.pocket.v2.data.qiekj.QiekjOperationLogic
 import com.japt.pocket.v2.data.qiekj.QiekjPaymentStatus
 import com.japt.pocket.v2.data.qiekj.QiekjRepository
 import com.japt.pocket.v2.data.qiekj.QiekjSigner
+import com.japt.pocket.v2.core.navigation.QIEKJ_LOGIN_SCAN_PURPOSE
 import com.japt.pocket.v2.data.qiekj.QiekjSkuOption
 import com.japt.pocket.v2.data.qiekj.QiekjStopStatus
 import com.japt.pocket.v2.data.qiekj.QiekjWaterStopResult
@@ -412,6 +413,18 @@ class QiekjLifeViewModel @Inject constructor(
         }
     }
 
+    fun importLoginScan(raw: String?) {
+        if (raw == null) {
+            volatile.update { it.copy(error = "登录迁移码未保留，请重新扫码") }
+            return
+        }
+        if (QiekjSigner.parseScanInput(raw).loginToken.isNullOrBlank()) {
+            volatile.update { it.copy(error = "不是有效的胖乖登录迁移码") }
+            return
+        }
+        importToken(raw)
+    }
+
     fun importToken(raw: String) {
         val parsed = QiekjSigner.parseScanInput(raw)
         val clean = (parsed.loginToken ?: raw).trim()
@@ -480,8 +493,9 @@ class QiekjLifeViewModel @Inject constructor(
 
     fun scanAndAdd(raw: String) {
         val parsed = QiekjSigner.parseScanInput(raw)
-        if (!parsed.loginToken.isNullOrBlank()) {
-            importToken(raw)
+        if (parsed.loginToken != null || raw.trim().startsWith("qiekj-login:", ignoreCase = true)) {
+            val tip = "请从账号登录入口导入迁移码，设备扫码不会更换账号"
+            volatile.update { it.copy(error = tip, message = tip) }
             return
         }
         if (!repo.loggedIn.value) {
@@ -821,8 +835,11 @@ class QiekjLifeViewModel @Inject constructor(
 @Composable
 fun QiekjLifeScreen(
     scannedRaw: String?,
+    scannedPurpose: String?,
+    takeLoginScan: () -> String?,
     onConsumeScan: () -> Unit,
     onOpenScan: () -> Unit,
+    onOpenLoginScan: () -> Unit,
     onBack: () -> Unit,
     viewModel: QiekjLifeViewModel = hiltViewModel(),
 ) {
@@ -858,8 +875,13 @@ fun QiekjLifeScreen(
         viewModel.consumeMessage()
     }
 
-    LaunchedEffect(scannedRaw) {
-        if (!scannedRaw.isNullOrBlank()) {
+    LaunchedEffect(scannedRaw, scannedPurpose) {
+        if (scannedPurpose == QIEKJ_LOGIN_SCAN_PURPOSE) {
+            // Never consume savedStateHandle's raw field for login, including legacy restored bundles.
+            val migration = takeLoginScan()
+            onConsumeScan()
+            viewModel.importLoginScan(migration)
+        } else if (!scannedRaw.isNullOrBlank()) {
             viewModel.scanAndAdd(scannedRaw)
             onConsumeScan()
         }
@@ -1004,7 +1026,7 @@ fun QiekjLifeScreen(
                             onSendSms = viewModel::sendSms,
                             onLoginSms = viewModel::loginSms,
                             onImportToken = viewModel::importToken,
-                            onOpenScan = onOpenScan,
+                            onOpenScan = onOpenLoginScan,
                         )
                     }
                 } else {

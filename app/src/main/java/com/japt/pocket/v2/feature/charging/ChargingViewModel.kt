@@ -114,7 +114,7 @@ class ChargingViewModel @Inject constructor(
     )
     val state: StateFlow<ChargingUiState> = _state.asStateFlow()
 
-    /** 未授权或暂未定位时默认展示吉安职业技术学院校园附近，不要求用户先开放定位。 */
+    /** 未授权或暂未定位时默认展示福州外语外贸学院校园附近，不要求用户先开放定位。 */
     private var queryLocation: GeoPoint = CAMPUS_CENTER_WGS84
     private var nearbyGeneration = 0
     private var outletGeneration = 0
@@ -164,7 +164,7 @@ class ChargingViewModel @Inject constructor(
 
     fun useMyLocation() {
         if (!locationProvider.hasPermission()) {
-            _state.update { it.copy(locationMessage = "尚未获得位置权限，当前仍展示吉职校园附近电站") }
+            _state.update { it.copy(locationMessage = "尚未获得位置权限，当前仍展示福外校园附近电站") }
             return
         }
         if (_state.value.locating) return
@@ -181,7 +181,7 @@ class ChargingViewModel @Inject constructor(
                 _state.update {
                     it.copy(
                         locating = false,
-                        locationMessage = "暂时无法获取当前位置，继续展示吉职校园附近电站",
+                        locationMessage = "暂时无法获取当前位置，继续展示福外校园附近电站",
                     )
                 }
                 return@launch
@@ -202,7 +202,7 @@ class ChargingViewModel @Inject constructor(
         _state.update {
             it.copy(
                 locating = false,
-                locationMessage = "未获得位置权限，当前展示吉职校园附近电站；可在系统设置中允许定位后重试",
+                locationMessage = "未获得位置权限，当前展示福外校园附近电站；可在系统设置中允许定位后重试",
             )
         }
     }
@@ -1062,7 +1062,10 @@ class ChargingViewModel @Inject constructor(
         const val SMS_COOLDOWN_SECONDS = 60
         private val MOBILE_REGEX = Regex("^1\\d{10}$")
 
-        /** 吉安职业技术学院校园中心（WGS-84，来自 OpenStreetMap 公开地理数据）。 */
-        val CAMPUS_CENTER_WGS84 = GeoPoint(latitude = 27.0974747, longitude = 114.9190854)
+        /** 福州外语外贸学院（长乐校区）参考中心坐标（WGS-84，待高德/OSM 精确校准）。 */
+        val CAMPUS_CENTER_WGS84 = GeoPoint(
+            latitude = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LAT,
+            longitude = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LNG,
+        )
     }
 }

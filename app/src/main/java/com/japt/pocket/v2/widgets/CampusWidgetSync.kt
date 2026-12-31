@@ -1,7 +1,9 @@
 package com.japt.pocket.v2.widgets
 
 import android.content.Context
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.data.countdown.CountdownRepository
+import com.japt.pocket.v2.data.countdown.examReminderTargetOrNull
 import com.japt.pocket.v2.data.electricity.ElectricityRepository
 import com.japt.pocket.v2.data.wanxiao.WanxiaoCardRepository
 import com.japt.pocket.v2.data.widget.CampusOverviewWidgetSnapshot
@@ -34,9 +36,9 @@ class CampusWidgetSync @Inject constructor(
                 electricityRepository.observeSnapshot(),
             ) { cardCached, elecSnap ->
                 val gen = snapshotStore.currentGeneration()
-                val balance = cardCached?.value?.totalBalance
-                val kwh = elecSnap?.latest?.remainingKwh
-                val room = elecSnap?.latest?.roomFullName
+                val balance = cardCached?.value?.totalBalance?.takeIf { SchoolConfig.WANXIAO_SCHOOL_CODE.isNotBlank() }
+                val kwh = elecSnap?.latest?.remainingKwh?.takeIf { SchoolConfig.wanxiaoElecConfigured }
+                val room = elecSnap?.latest?.roomFullName?.takeIf { SchoolConfig.wanxiaoElecConfigured }
                     ?.ifBlank { elecSnap.config.roomDisplayName }
                     .orEmpty()
                 CampusOverviewWidgetSnapshot(
@@ -54,7 +56,10 @@ class CampusWidgetSync @Inject constructor(
         }
 
         scope.launch {
-            countdownRepository.observeSnapshot().collect { snap ->
+            countdownRepository.observeSnapshot().collect {
+                val generation = snapshotStore.currentGeneration()
+                // A queued emission could belong to a previous account. Read current owned data again.
+                val snap = countdownRepository.currentSnapshotForWidget()
                 val mapped = CountdownWidgetSnapshot(
                     updatedAtMs = System.currentTimeMillis(),
                     items = snap.items.map { item ->
@@ -68,11 +73,13 @@ class CampusWidgetSync @Inject constructor(
                             pinned = item.pinned,
                         )
                     },
-                    accountGeneration = snapshotStore.currentGeneration(),
+                    accountGeneration = generation,
                 )
-                snapshotStore.saveCountdowns(mapped)
-                CountdownWidgetProvider.updateAll(context)
-                CampusOverviewWidgetProvider.updateAll(context)
+                if (snapshotStore.saveCountdownsIfCurrent(mapped, generation)) {
+                    ExamReminderScheduler(context).reschedule(snap.items.mapNotNull { it.examReminderTargetOrNull() }, generation)
+                    CountdownWidgetProvider.updateAll(context)
+                    CampusOverviewWidgetProvider.updateAll(context)
+                }
             }
         }
     }

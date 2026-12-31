@@ -52,10 +52,10 @@ import com.japt.pocket.v2.core.designsystem.AppleGlassPillButton
 import io.github.neoruaa.glasmio.glass.GlasmioBackdropHost
 import io.github.neoruaa.glasmio.icons.SfIcon
 
-private val MeCoverHeight = 238.dp
+private val MeCoverHeight = 152.dp
 private val MeCoverCornerRadius = AppRadii.Sheet
-private val MeAvatarSize = 90.dp
-private val MeAvatarOverlapBelow = 46.dp
+private val MeAvatarSize = 70.dp
+private val MeAvatarOverlapBelow = 36.dp
 private val MeAvatarRingWidth = 4.dp
 private val MeHeroIdentityStart = 16.dp + MeAvatarSize + 14.dp
 
@@ -289,11 +289,11 @@ internal fun MeCoverArtwork(
                 modifier = Modifier.matchParentSize(),
             )
         }
-        // 统一平涂轻遮罩（无渐变），保证顶部白色标题与胶囊按钮在任意明暗封面上清晰可读。
+        // 统一平涂轻遮罩（无渐变），保证顶部白色标题与胶囊按钮在亮色液态玻璃纹理及自定义封面上清晰可读。
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(Color.Black.copy(alpha = 0.28f)),
+                .background(Color.Black.copy(alpha = 0.34f)),
         )
     }
 }

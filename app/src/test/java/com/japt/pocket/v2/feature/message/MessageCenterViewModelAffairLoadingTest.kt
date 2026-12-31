@@ -3,6 +3,7 @@ package com.japt.pocket.v2.feature.message
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import androidx.lifecycle.viewModelScope
 import com.japt.pocket.v2.data.db.CachedSnapshot
+import com.japt.pocket.v2.data.message.FuistMessageReadiness
 import com.japt.pocket.v2.data.message.MessageCenterRefreshResult
 import com.japt.pocket.v2.data.message.MessageCenterRepository
 import com.japt.pocket.v2.data.message.MessageCenterSnapshot
@@ -12,6 +13,8 @@ import com.japt.pocket.v2.data.portal.PortalAffairRepository
 import com.japt.pocket.v2.data.portal.PortalAffairSnapshot
 import com.japt.pocket.v2.domain.auth.AuthKind
 import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.verify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -90,11 +93,65 @@ class MessageCenterViewModelAffairLoadingTest {
         Dispatchers.resetMain()
     }
 
-    private fun newVm(): MessageCenterViewModel = MessageCenterViewModel(auth, msgRepo, affairRepo).also { vm = it }
+    private fun newVm(native: Boolean = true): MessageCenterViewModel = MessageCenterViewModel(auth, msgRepo, affairRepo, nativeAvailable = native, affairAvailable = native).also { vm = it }
 
     private fun connectAndSettle(viewModel: MessageCenterViewModel) {
         connectedKinds.value = setOf(AuthKind.CAS)
         // 走真实 init：未连接 → 连接后触发首次 refresh（非静默）。
+    }
+
+    @Test
+    fun disabledNativeSourcesNeverLoadLegacyCacheOrCallEndpoints() = runTest(dispatcher) {
+        val viewModel = newVm(native = false)
+        runCurrent()
+        connectAndSettle(viewModel)
+        runCurrent()
+        viewModel.refresh()
+        viewModel.selectAffairTab(AffairTab.DONE)
+        viewModel.markAllRead()
+        advanceUntilIdle()
+        assertFalse(viewModel.state.value.nativeAvailable)
+        assertFalse(viewModel.state.value.loading)
+        assertFalse(viewModel.state.value.affairLoading)
+        assertTrue(viewModel.state.value.snapshot.messages.isEmpty())
+        assertEquals(0L, viewModel.state.value.updatedAtMillis)
+        verify(exactly = 0) { msgRepo.observeSnapshot() }
+        coVerify(exactly = 0) { msgRepo.refresh() }
+        coVerify(exactly = 0) { msgRepo.markAllMessagesRead() }
+        coVerify(exactly = 0) { affairRepo.refresh(any()) }
+        coVerify(exactly = 0) { msgRepo.checkFuistRoleReadiness() }
+    }
+
+    @Test
+    fun roleReadinessOnlyChecksOnExplicitConnectedActionAndFencesSessionChange() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val ready = FuistMessageReadiness(messageMenuEnabled = true, todoMenuEnabled = false, verified = true, message = "test")
+        coEvery { msgRepo.checkFuistRoleReadiness() } coAnswers { gate.await(); ready }
+        val viewModel = newVm(native = false)
+        runCurrent()
+        viewModel.checkRoleReadiness()
+        runCurrent()
+        coVerify(exactly = 0) { msgRepo.checkFuistRoleReadiness() }
+        connectAndSettle(viewModel)
+        runCurrent()
+        coVerify(exactly = 0) { msgRepo.checkFuistRoleReadiness() }
+
+        viewModel.checkRoleReadiness()
+        viewModel.checkRoleReadiness()
+        runCurrent()
+        assertTrue(viewModel.state.value.roleReadinessLoading)
+        coVerify(exactly = 1) { msgRepo.checkFuistRoleReadiness() }
+        casVersion.value = 2L
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse(viewModel.state.value.roleReadinessLoading)
+        assertNull(viewModel.state.value.roleReadiness)
+        viewModel.checkRoleReadiness()
+        advanceUntilIdle()
+        assertEquals(ready, viewModel.state.value.roleReadiness)
+        assertFalse(viewModel.state.value.nativeAvailable)
+        assertTrue(viewModel.state.value.snapshot.messages.isEmpty())
     }
 
     @Test

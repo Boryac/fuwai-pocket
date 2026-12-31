@@ -4,6 +4,8 @@ import android.content.Context
 import com.japt.pocket.v2.core.network.MemoryCookieJar
 import com.japt.pocket.v2.core.network.NetworkClientFactory
 import com.japt.pocket.v2.core.network.TransportFailure
+import com.japt.pocket.v2.core.network.publicTrafficClient
+import com.japt.pocket.v2.core.network.readBoundedPublicTrafficText
 import com.japt.pocket.v2.domain.traffic.TrainQueryException
 import com.japt.pocket.v2.domain.traffic.TrainQueryGateway
 import com.japt.pocket.v2.domain.traffic.TrainStation
@@ -41,7 +43,7 @@ class TrainTicketRepository @Inject constructor(
 ) : TrainQueryGateway {
     private val cookieJar = MemoryCookieJar()
     private val client: OkHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        NetworkClientFactory.trainClient(cookieJar)
+        NetworkClientFactory.trainClient(cookieJar).publicTrafficClient(HOST)
     }
     private val sessionMutex = Mutex()
 
@@ -141,7 +143,7 @@ class TrainTicketRepository @Inject constructor(
                         if (!response.isSuccessful) {
                             throw TrainQueryException("铁路12306暂时无响应（${response.code}），请稍后重试")
                         }
-                        val body = response.body?.string().orEmpty()
+                        val body = readBoundedPublicTrafficText(response.body)
                         if (continuation.isActive) continuation.resume(body)
                     } catch (e: TrainQueryException) {
                         if (continuation.isActive) continuation.resumeWithException(e)

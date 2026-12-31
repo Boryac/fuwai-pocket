@@ -20,6 +20,7 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.TorchState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -32,6 +33,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,12 +77,18 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.MorphGlyph
@@ -124,6 +133,7 @@ fun QrScanScreen(
     }
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
+    var torchRequestPending by remember { mutableStateOf(false) }
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var cameraPermissionDenied by remember { mutableStateOf(false) }
     var statusTip by remember { mutableStateOf(hint) }
@@ -131,8 +141,20 @@ fun QrScanScreen(
     var manualCode by remember { mutableStateOf("") }
     val delivered = remember { AtomicBoolean(false) }
 
+    DisposableEffect(camera, lifecycleOwner) {
+        val bound = camera
+        torchRequestPending = false
+        torchOn = bound?.cameraInfo?.torchState?.value == TorchState.ON
+        val observer = Observer<Int> { value -> torchOn = value == TorchState.ON }
+        bound?.cameraInfo?.torchState?.observe(lifecycleOwner, observer)
+        onDispose { bound?.cameraInfo?.torchState?.removeObserver(observer) }
+    }
+
     LaunchedEffect(hasCameraPermission) {
-        if (!hasCameraPermission) return@LaunchedEffect
+        if (!hasCameraPermission) {
+            camera = null
+            return@LaunchedEffect
+        }
         delay(4_500L)
         if (!delivered.get() && statusTip == hint) {
             statusTip = "轻点画面对焦，或双指 / 点 2x 放大贴纸二维码"
@@ -320,6 +342,7 @@ fun QrScanScreen(
                                         analysis,
                                     )
                                     camera = bound
+                                    statusTip = hint
                                     post {
                                         if (disposed.get() || width <= 0 || height <= 0) return@post
                                         val centerPoint = meteringPointFactory.createPoint(width / 2f, height / 2f)
@@ -328,6 +351,11 @@ fun QrScanScreen(
                                             FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE,
                                         ).setAutoCancelDuration(3, TimeUnit.SECONDS).build()
                                         bound.cameraControl.startFocusAndMetering(af)
+                                    }
+                                }.onFailure {
+                                    if (!disposed.get()) {
+                                        camera = null
+                                        statusTip = "相机启动失败，请选择图片或手动输入"
                                     }
                                 }
                             },
@@ -405,7 +433,7 @@ fun QrScanScreen(
                     shape = CircleShape,
                     color = Color.Black.copy(alpha = 0.45f),
                     contentColor = Color.White,
-                    modifier = Modifier.size(40.dp),
+                    modifier = Modifier.size(48.dp),
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         MorphIcon(AppIcons.ArrowBack, contentDescription = "返回")
@@ -465,33 +493,58 @@ fun QrScanScreen(
                     text = statusTip,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.92f),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val hasTorch = hasCameraPermission && camera?.cameraInfo?.hasFlashUnit() == true
                 ScannerCircleAction(
                     icon = if (torchOn) AppIcons.FlashOff else AppIcons.FlashOn,
-                    label = if (torchOn) "关闭闪光" else "手电筒",
-                    active = torchOn,
+                    label = when {
+                        !hasTorch -> "补光不可用"
+                        torchOn -> "关闭补光"
+                        else -> "手电筒"
+                    },
+                    active = hasTorch && torchOn,
+                    enabled = hasTorch && !torchRequestPending,
+                    modifier = Modifier.weight(1f),
                     onClick = {
-                        val next = !torchOn
-                        torchOn = next
-                        camera?.cameraControl?.enableTorch(next)
+                        val bound = camera
+                        if (bound != null && bound.cameraInfo.hasFlashUnit() && !torchRequestPending) {
+                            torchRequestPending = true
+                            runCatching {
+                                val request = bound.cameraControl.enableTorch(!torchOn)
+                                request.addListener({
+                                    if (!disposed.get() && camera === bound) {
+                                        torchRequestPending = false
+                                        torchOn = bound.cameraInfo.torchState.value == TorchState.ON
+                                        if (runCatching { request.get() }.isFailure) statusTip = "无法切换补光"
+                                    }
+                                }, ContextCompat.getMainExecutor(context))
+                            }.onFailure {
+                                torchRequestPending = false
+                                torchOn = bound.cameraInfo.torchState.value == TorchState.ON
+                                statusTip = "无法切换补光"
+                            }
+                        }
                     },
                 )
                 ScannerCircleAction(
                     icon = AppIcons.PhotoLibrary,
                     label = "相册选图",
                     active = false,
+                    modifier = Modifier.weight(1f),
                     onClick = { galleryLauncher.launch("image/*") },
                 )
                 ScannerCircleAction(
                     icon = AppIcons.Edit,
-                    label = "手输编号",
+                    label = "手动输入",
                     active = false,
+                    modifier = Modifier.weight(1f),
                     onClick = { showManualDialog = true },
                 )
             }
@@ -533,23 +586,25 @@ private fun ScannerCircleAction(
     label: String,
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Column(
+        modifier = modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Surface(
-            onClick = onClick,
             shape = CircleShape,
             color = if (active) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.55f),
             contentColor = Color.White,
             modifier = Modifier.size(52.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                MorphIcon(icon, contentDescription = label, size = 22.dp, active = active)
+                MorphIcon(icon, contentDescription = null, size = 22.dp, active = active)
             }
         }
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.88f))
+        Text(text = label, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center, color = Color.White.copy(alpha = if (enabled) 0.88f else 0.55f))
     }
 }
 

@@ -21,6 +21,112 @@ import org.junit.Test
 class AuthSessionControllerTest {
 
     @Test
+    fun explicitProfileIdentifierMustMatchSubmittedAccount() {
+        val matches = FuistCasClient.Companion::matchesExplicitIdentity
+        assertTrue(matches("""{"data":{"xh":"20240001","name":"Example"}}""", "20240001"))
+        assertFalse(matches("""{"data":{"xh":"20240002","name":"Example"}}""", "20240001"))
+        assertTrue(matches("""{"data":{"name":"Example","studentId":"unverified-internal-id"}}""", "20240001"))
+        assertFalse(matches("""{"data":{"mobile":"13900000001"}}""", "13900000002"))
+        assertTrue(matches("""{"data":{"mobile":"139****0001"}}""", "13900000002"))
+        assertTrue(matches("""{"data":{"xh":"2024****"}}""", "20240001"))
+    }
+
+    @Test
+    fun lateFuistLoginCannotCommitAfterLogout() = runTest {
+        val fixture = Fixture()
+        val attempt = fixture.controller.beginFuistCasLogin()
+        fixture.controller.signOut(com.japt.pocket.v2.domain.auth.AuthKind.CAS)
+        assertNull(fixture.casTgt)
+        assertNull(fixture.casHint)
+        val failure = runCatching {
+            fixture.controller.commitFuistCasSession(attempt, "20240009", "FUIST_COOKIE:synthetic", MemoryCookieJar())
+        }.exceptionOrNull()
+        assertTrue(failure is com.japt.pocket.v2.core.error.AppError.Business)
+        assertNull(fixture.casTgt)
+        assertNull(fixture.casHint)
+        assertNull(fixture.casPassword)
+    }
+
+    @Test
+    fun oldTicketRejectionDoesNotInvalidatePendingManualLoginOrCanceledPriorSession() = runTest {
+        val fixture = Fixture()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { fixture.casClient.serviceTicket(any(), any(), any()) } coAnswers {
+            gate.await()
+            throw com.japt.pocket.v2.core.error.AppError.ReLoginRequired("synthetic expired ticket")
+        }
+        val old = async { runCatching { fixture.controller.requireServiceTicket("https://cas.fzfu.edu.cn/personal-center") } }
+        runCurrent()
+        val attempt = fixture.controller.beginFuistCasLogin()
+        val blocked = runCatching { fixture.controller.requireServiceTicket("https://cas.fzfu.edu.cn/personal-center") }
+        assertTrue(blocked.exceptionOrNull() is com.japt.pocket.v2.core.error.AppError.Business)
+        gate.complete(Unit)
+        assertTrue(old.await().isFailure)
+        assertEquals("TGT-OLD", fixture.casTgt)
+        fixture.controller.cancelFuistCasLogin(attempt)
+        assertEquals("TGT-OLD", fixture.casTgt)
+        assertEquals("20240001", fixture.casHint)
+        assertEquals("old-secret", fixture.casPassword)
+        coVerify(exactly = 1) { fixture.casClient.serviceTicket(any(), any(), any()) }
+    }
+
+    @Test
+    fun newerAttemptWaitsForAcceptedAccountSwitchToFinishItsCacheAndVersionCommit() = runTest {
+        val fixture = Fixture()
+        val gate = CompletableDeferred<Unit>()
+        coEvery { fixture.cacheStore.clearOwner(com.japt.pocket.v2.domain.auth.AuthKind.CAS) } coAnswers { gate.await() }
+        val first = fixture.controller.beginFuistCasLogin()
+        val commit = async {
+            fixture.controller.commitFuistCasSession(first, "20240002", "FUIST_COOKIE:accepted", MemoryCookieJar())
+        }
+        runCurrent()
+        val waiting = async { fixture.controller.beginFuistCasLogin() }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        gate.complete(Unit)
+        commit.await()
+        fixture.controller.cancelFuistCasLogin(waiting.await())
+        assertEquals(1L, fixture.controller.casSessionVersion.value)
+        assertEquals("FUIST_COOKIE:accepted", fixture.casTgt)
+        assertEquals("20240002", fixture.casHint)
+    }
+
+    @Test
+    fun newestFuistAttemptWinsAndNonceCannotBeReused() = runTest {
+        val fixture = Fixture()
+        val older = fixture.controller.beginFuistCasLogin()
+        val newer = fixture.controller.beginFuistCasLogin()
+        fixture.controller.cancelFuistCasLogin(older)
+        assertFalse(fixture.controller.trySilentReloginCas())
+        val rejected = runCatching {
+            fixture.controller.commitFuistCasSession(older, "20240009", "FUIST_COOKIE:stale", MemoryCookieJar())
+        }.exceptionOrNull()
+        assertTrue(rejected is com.japt.pocket.v2.core.error.AppError.Business)
+        fixture.controller.commitFuistCasSession(newer, "20240001", "FUIST_COOKIE:fresh", MemoryCookieJar())
+        assertEquals("FUIST_COOKIE:fresh", fixture.casTgt)
+        val replay = runCatching {
+            fixture.controller.commitFuistCasSession(newer, "20240009", "FUIST_COOKIE:replay", MemoryCookieJar())
+        }.exceptionOrNull()
+        assertTrue(replay is com.japt.pocket.v2.core.error.AppError.Business)
+        assertEquals("FUIST_COOKIE:fresh", fixture.casTgt)
+    }
+
+    @Test
+    fun configuredFuistSchoolNeverFallsBackToLegacyCaptchaWhenMarkerIsMissing() = runTest {
+        val fixture = Fixture()
+        fixture.casTgt = null
+        every { fixture.casClient.usesFuistAdapter } returns true
+        coEvery { fixture.casClient.renewFuist("20240001", "old-secret") } returns
+            FuistCasLoginResult.Failure("Manual captcha required", needsCaptcha = true)
+
+        assertFalse(fixture.controller.trySilentReloginCas())
+        coVerify(exactly = 1) { fixture.casClient.renewFuist("20240001", "old-secret") }
+        coVerify(exactly = 0) { fixture.casClient.fetchKaptcha() }
+        coVerify(exactly = 0) { fixture.casClient.login(any(), any(), any(), any(), any(), any()) }
+        assertEquals("old-secret", fixture.casPassword)
+    }
+
+    @Test
     fun inFlightLoginDoesNotReenableAutoReloginOrPersistPasswordAfterToggleOff() = runTest {
         val fixture = Fixture()
         val gate = CompletableDeferred<CasClient.LoginResult>()
@@ -221,9 +327,15 @@ class AuthSessionControllerTest {
                 this@Fixture.casPassword = null
                 this@Fixture.zfPassword = null
             }
+            every { store.clearCas() } answers {
+                this@Fixture.casTgt = null
+                this@Fixture.casIssuedAt = 0L
+                this@Fixture.casHint = null
+                this@Fixture.casPassword = null
+            }
         }
         val casClient = mockk<CasClient>(relaxed = true)
-        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true)
+        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true).also { every { it.supportsSecureLogin } returns true }
         val cacheStore = mockk<EncryptedCacheStore>(relaxed = true)
 
         val controller = AuthSessionController(

@@ -100,7 +100,8 @@ class BusQueryViewModel @Inject constructor(
                 val cities = repository.loadCities()
                 val savedId = savedStateHandle.get<String>(KEY_CITY)
                 val selected = cities.firstOrNull { it.id == savedId }
-                    ?: cities.firstOrNull { it.name == "吉安" }
+                    ?: cities.firstOrNull { it.id == DEFAULT_CAMPUS_CITY_ID && it.name == DEFAULT_CAMPUS_CITY }
+                    ?: cities.firstOrNull { it.name == DEFAULT_CAMPUS_CITY }
                     ?: cities.firstOrNull()
                 _state.update { it.copy(cities = cities, citiesLoading = false, citiesError = null) }
                 if (selected != null) selectCity(selected)
@@ -134,7 +135,7 @@ class BusQueryViewModel @Inject constructor(
         lineDetailSequence++
         stationBoardSequence++
         nearbyLoaded = false
-        if (city.name == JIAN_CITY_NAME) {
+        if (city.id == DEFAULT_CAMPUS_CITY_ID && city.name == DEFAULT_CAMPUS_CITY) {
             coordinates = BusCoordinates(DEFAULT_LAT, DEFAULT_LONG)
             locationLabel = CAMPUS_LABEL
         } else {
@@ -463,11 +464,13 @@ class BusQueryViewModel @Inject constructor(
 
     companion object {
         private const val KEY_CITY = "bus_city_id"
-        private const val JIAN_CITY_NAME = "吉安"
-        private const val CAMPUS_LABEL = "校园附近"
-        private const val UNLOCATED_LABEL = "尚未定位"
-        private const val DEFAULT_LAT = 27.115986
-        private const val DEFAULT_LONG = 114.979466
+        // Provider city index: 福州 047; 吉安 258 and 抚州 394 are distinct.
+        private const val DEFAULT_CAMPUS_CITY_ID = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_BUS_CITY_ID
+        private const val DEFAULT_CAMPUS_CITY = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_CITY
+        private const val CAMPUS_LABEL = "长乐校区参考位置"
+        private const val UNLOCATED_LABEL = "其他城市"
+        private const val DEFAULT_LAT = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LAT
+        private const val DEFAULT_LONG = com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LNG
         private const val LOCATION_UNAVAILABLE_MESSAGE = "暂时无法获取当前位置，请确认系统定位已开启"
     }
 }

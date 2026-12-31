@@ -59,7 +59,11 @@ class NotificationQuietPolicyTest {
         assertEquals(AppDestination.Countdown, NotificationRoute.resolve(NotificationRoute.COUNTDOWN))
         assertEquals(AppDestination.MessageCenter, NotificationRoute.resolve(NotificationRoute.MESSAGE_CENTER))
         assertEquals(AppDestination.Parcel, NotificationRoute.resolve(NotificationRoute.PARCEL))
-        assertEquals(AppDestination.Electricity, NotificationRoute.resolve(NotificationRoute.ELECTRICITY))
+        // Old-school notifications are retained but must not open disabled provider screens.
+        assertEquals(AppDestination.MessageCenter, NotificationRoute.resolve(NotificationRoute.ELECTRICITY))
+        assertEquals(AppDestination.MessageCenter, NotificationRoute.resolve(NotificationRoute.LOGISTICS))
+        assertEquals(AppDestination.MessageCenter, NotificationRoute.resolve(NotificationRoute.CHAT))
+        assertEquals(AppDestination.Notice(), NotificationRoute.resolve(NotificationRoute.NOTICE))
         assertEquals(AppDestination.CampusCode, NotificationRoute.resolve(NotificationRoute.CAMPUS_CODE))
         assertEquals(AppDestination.NotificationSettings, NotificationRoute.resolve(NotificationRoute.NOTIFICATION_SETTINGS))
         assertNull(NotificationRoute.resolve(""))

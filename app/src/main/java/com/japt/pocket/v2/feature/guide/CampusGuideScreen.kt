@@ -7,6 +7,7 @@ import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.copyPlainText
+import com.japt.pocket.v2.core.config.SchoolConfig
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
@@ -77,7 +78,7 @@ private data class NativeGuideShortcut(
 
 private data class CampusContact(
     val department: String,
-    val phone: String,
+    val value: String,
     val detail: String,
 )
 
@@ -100,52 +101,53 @@ fun CampusGuideScreen(
 
     val quickLinks = remember {
         listOf(
-            NativeGuideShortcut(AppDestination.Notice("jyxxw_zpxx"), "招聘与实习", "校招双选会与实习公告", AppIcons.WorkOutline, "就业"),
-            NativeGuideShortcut(AppDestination.Notice("jwc_bslc"), "教务办事指南", "缓考、免修与学籍流程", AppIcons.Description, "教务"),
-            NativeGuideShortcut(AppDestination.Notice("xgc_jdzx"), "奖贷助学", "奖学金、助学金与资助", AppIcons.CardGiftcard, "资助"),
+            NativeGuideShortcut(AppDestination.Notice("school_tzgg"), "全校通知", "学校官网通知", AppIcons.Campaign, "校园"),
+            NativeGuideShortcut(AppDestination.Notice("school_jzyw"), "福外要闻", "学校新闻", AppIcons.Description, "校园"),
+            NativeGuideShortcut(AppDestination.Notice("xgc_tzgg"), "学工公告", "学生工作通知", AppIcons.CardGiftcard, "学工"),
             NativeGuideShortcut(AppDestination.Notice("jwc_tzgg"), "教务公告", "选课、考试与教学通知", AppIcons.Campaign, "教务"),
             NativeGuideShortcut(AppDestination.Academic, "校历与选课", "官方周历、选课与学籍", AppIcons.CalendarMonth, "学业"),
-            NativeGuideShortcut(AppDestination.Leave(0), "学生请假", "在线填报与审批进度", AppIcons.EventNote, "事务"),
+            NativeGuideShortcut(AppDestination.Countdown, "考试与倒计时", "查看考试安排与提醒", AppIcons.EventNote, "学业"),
         )
     }
 
     val contacts = remember {
         listOf(
-            CampusContact("网络信息中心（校园网 / 认证）", "0796-8260177", "行政楼 117、119 · 工作日 8:30-12:00 / 14:00-17:30 · nic@japt.com.cn"),
-            CampusContact("网络信息中心（备用专线）", "0796-8263726", "数字化与网络安全办公"),
-            CampusContact("教学楼多媒体 / 现场技术支持", "0796-8263305", "4 号教学楼 E203 教学现场办公"),
-            CampusContact("学院办公室（总机 / 传真）", "0796-8263529", "全校行政事务咨询"),
-            CampusContact("招生热线 1", "0796-8263123", "招生咨询与入学服务"),
-            CampusContact("招生热线 2", "0796-8263303", "招生咨询备用线路"),
+            CampusContact("图书馆", "0591-27561092", "公开咨询邮箱：libsys@fzfu.edu.cn"),
+            CampusContact("校园官方门户", SchoolConfig.PORTAL_HOME, "i福外统一身份认证"),
+            CampusContact("校外 VPN", SchoolConfig.WEBVPN_BASE, "校方官方访问入口；在浏览器中自行登录"),
+            CampusContact("双校区出行指南", SchoolConfig.CAMPUS_TRANSPORT_GUIDE_URL, "学校发布的长乐、滨海校区交通指引"),
         )
     }
 
     val tips = remember {
         listOf(
             GuideTip(
-                title = "统一身份认证忘记密码怎么办？",
-                summary = "无需跑行政楼，微信「智慧吉职」扫脸自助找回",
-                body = "根据学校网络信息中心官方指引：\n" +
-                    "1. 微信搜索并进入「智慧吉职」小程序；\n" +
-                    "2. 使用人脸识别扫脸进入程序；\n" +
-                    "3. 点击底部「我的」→「重置密码」即可自助修改统一身份认证密码。\n" +
-                    "如仍无法登录，可致电网络信息中心 0796-8260177 或前往行政楼 117/119 咨询。",
+                title = "统一身份认证（i福外）如何登录？",
+                summary = "使用学号/工号与统一身份认证密码登录",
+                body = "福州外语外贸学院统一身份认证平台：https://portal.fzfu.edu.cn/cas/login\n" +
+                    "个人中心（i福外）：https://cas.fzfu.edu.cn/personal-center\n" +
+                    "支持账号密码、手机验证码与扫码登录。如忘记密码，请通过认证页面自助找回。",
             ),
             GuideTip(
-                title = "校外如何访问校内 VPN 与校园网？",
-                summary = "智慧门户应用系统内置 VPN 入口",
-                body = "1. 校外访问内网资源：打开「智慧门户」→ 进入「应用系统」→ 找到「VPN」入口即可使用统一身份认证账号登录；\n" +
-                    "2. 校园网认证：完成校园网账号与宽带账号绑定后，使用统一身份认证学号和密码认证上网，可高速访问图书馆电子资源与实训平台。",
+                title = "校内服务入口",
+                summary = "正方教务、汇文图书馆、超星学习通与自助打印",
+                body = "• 教务及校园服务：从学校 HTTPS 统一认证入口或校外 VPN 进入相应系统。\n" +
+                    "• 图书馆检索（汇文 OPAC）：https://netlib.fzfu.com/opac/search.php\n" +
+                    "• 教学云平台（超星）：https://fzfu.fanya.chaoxing.com/portal\n" +
+                    "• 自助打印：https://zzdy.fzfu.edu.cn/cas/managelogin.jsp\n" +
+                    "• 校外 VPN：${SchoolConfig.WEBVPN_BASE}（学校官网链接；不保证所有教务接口可用）",
             ),
             GuideTip(
-                title = "双系统登录区别速查",
-                summary = "统一认证可免密进教务，教务本地密码另行管理",
-                body = "• 统一身份认证（CAS）：负责智慧门户、一卡通、图书借阅、学生请假等；新教务也支持用统一认证票据免密进入；\n" +
-                    "• 本 App 登录统一认证并开启「同时连接教务」后，会用教务专用票据自动换取新教务（jwxt.japt.com.cn）会话，用于课表、成绩、空教室和校历；教务会话过期时会用统一认证自动续签，无需知道教务默认密码；\n" +
-                    "• 统一认证密码与教务本地密码仍是两套凭据：单点登录不会修改教务本地密码，退出统一认证也不会清除已保存的教务登录态和课表缓存；\n" +
-                    "• 统一认证已连接时，进入「登录教务系统」页面可直接点「统一认证已连接 · 免密进入教务」；只有未连接统一认证或明确知道教务本地密码时，才需要下方备用表单；\n" +
-                    "• 门户或教务页右上角头像通常只有「退出登录」，没有修改教务密码的入口；如需改教务本地密码，可在教务登录页点「忘记教务密码？去教务自助找回」，或联系教务处 0796-8263150、网络信息中心 0796-8263726；\n" +
-                    "• 注意：「智慧吉职」小程序扫脸后进入「我的 → 重置密码」改的是统一身份认证（智慧门户/CAS）密码，不是教务本地密码；改完可用于统一认证登录及本 App 的免密教务连接，但不能当作教务本地密码填入备用表单。",
+                title = "双校区出行",
+                summary = "长乐、滨海校区与交通枢纽",
+                body = "长乐校区：可乘611路衔接首占站（长乐站）、613路衔接郑和站、620路衔接航城地铁站。\n" +
+                    "滨海校区：可乘636路衔接吴航站、642路衔接大数据站。请查看校方出行指南及实时运营公告。",
+            ),
+            GuideTip(
+                title = "宿舍与生活服务说明",
+                summary = "已适配小依洗衣，保留胖乖生活与校园卡入口",
+                body = "福外口袋已根据学校实际使用情况移除原校的趣智蓝牙热水、闪开充电与宿舍电费模块，并移除蓝牙与定位权限；新增「小依洗衣」（qtx2015.com），保留「胖乖生活」「快递取件」与「福州公交 / 12306」。\n" +
+                    "校园卡官方通道：微信关注「福州外语外贸学院服务号」进入校付宝（https://webapp.xiaofubao.com/，仅限微信内访问）。",
             ),
         )
     }
@@ -155,10 +157,16 @@ fun CampusGuideScreen(
         scope.launch { snackbar.showSnackbar("已复制：$text") }
     }
 
-    fun dialPhone(phone: String) {
-        val intent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone"))
+    fun openContact(contact: CampusContact) {
+        val value = contact.value
+        val intent = if (value.startsWith("https://")) {
+            // Launch the exact official HTTPS URL externally, without cookies, tokens or credentials.
+            Intent(Intent.ACTION_VIEW, Uri.parse(value))
+        } else {
+            Intent(Intent.ACTION_DIAL, Uri.parse("tel:$value"))
+        }
         runCatching { context.startActivity(intent) }.onFailure {
-            copyText("phone", phone)
+            copyText(contact.department, value)
         }
     }
 
@@ -167,7 +175,7 @@ fun CampusGuideScreen(
         snackbarHost = { AppleCenterHudHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text("吉职校园指南") },
+                title = { Text("福外校园指南") },
                 navigationIcon = {
                     AppleGlassBackButton(onBack)
                 },
@@ -286,32 +294,17 @@ fun CampusGuideScreen(
             }
 
             item(key = "timetable_card") {
-                var summer by remember { mutableStateOf(false) }
-                val slots = if (summer) ScheduleDefaults.SUMMER_SLOTS else ScheduleDefaults.DEFAULT_SLOTS
+                val slots = ScheduleDefaults.DEFAULT_SLOTS
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         MorphIcon(AppIcons.Schedule, contentDescription = null, tint = MaterialTheme.colorScheme.primary, size = 18.dp)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (summer) "夏季作息（下午 14:30 起）" else "秋冬季作息（下午 14:00 起）",
+                            "福外作息（11 节）",
                             style = MaterialTheme.typography.titleSmall,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(8.dp))
-                        HyperInlineAction(
-                            onClick = { summer = !summer },
-                            shape = RoundedCornerShape(AppRadii.Pill),
-                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-                            textStyle = MaterialTheme.typography.labelMedium,
-                        ) {
-                            Text(
-                                if (summer) "切秋冬季" else "切夏季",
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
                     }
                     Spacer(Modifier.height(10.dp))
                     slots.forEachIndexed { idx, slot ->
@@ -332,7 +325,7 @@ fun CampusGuideScreen(
             }
 
             item(key = "address_card") {
-                val addr = "江西省吉安市吉州区吉安南大道133号"
+                val addr = SchoolConfig.SCHOOL_ADDRESS
                 val (addrCopied, markAddrCopied) = rememberCopyMorphTrigger()
                 BentoCard(
                     modifier = Modifier.fillMaxWidth(),
@@ -347,7 +340,7 @@ fun CampusGuideScreen(
                         MorphIcon(AppIcons.LocationOn, contentDescription = null, active = true)
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("吉安职业技术学院地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text("长乐校区地址", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Text(addr, style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.width(8.dp))
@@ -368,7 +361,7 @@ fun CampusGuideScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(contact.department, style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    contact.phone,
+                                    contact.value,
                                     style = MaterialTheme.typography.bodyMedium.tabular(),
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold,
@@ -380,12 +373,17 @@ fun CampusGuideScreen(
                                 )
                             }
                             MorphCopyIconButton(
-                                onCopy = { copyText(contact.department, contact.phone) },
-                                contentDescription = "复制号码",
+                                onCopy = { copyText(contact.department, contact.value) },
+                                contentDescription = "复制联系方式",
                                 iconSize = 18.dp,
                             )
-                            IconButton(onClick = { dialPhone(contact.phone) }) {
-                                MorphIcon(AppIcons.Call, contentDescription = "拨打电话", tint = MaterialTheme.colorScheme.primary)
+                            val isLink = contact.value.startsWith("https://")
+                            IconButton(onClick = { openContact(contact) }) {
+                                MorphIcon(
+                                    if (isLink) AppIcons.OpenInNew else AppIcons.Call,
+                                    contentDescription = if (isLink) "浏览器打开官方入口" else "拨打电话",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
                     }

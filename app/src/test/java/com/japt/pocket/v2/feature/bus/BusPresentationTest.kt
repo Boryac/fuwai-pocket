@@ -1,6 +1,9 @@
 package com.japt.pocket.v2.feature.bus
 
 import com.japt.pocket.v2.domain.traffic.BusArrival
+import com.japt.pocket.v2.domain.traffic.BusCity
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import com.japt.pocket.v2.domain.traffic.BusLine
 import com.japt.pocket.v2.domain.traffic.BusVehicle
 import org.junit.Assert.assertEquals
@@ -9,6 +12,16 @@ import java.time.Instant
 import java.time.ZoneId
 
 class BusPresentationTest {
+    @Test
+    fun emptyFuzhouSearchOffersOfficialGuideWithoutClaimingRouteDoesNotExist() {
+        val fuzhou = BusCity("047", "福州")
+        assertEquals("https://www.fzfu.edu.cn/bigdata/info/1052/5131.htm", BusPresentation.campusGuideUrl(fuzhou))
+        assertTrue(BusPresentation.emptySearchExplanation(fuzhou).contains("可能未覆盖"))
+        assertNull(BusPresentation.campusGuideUrl(BusCity("258", "吉安")))
+        assertNull(BusPresentation.campusGuideUrl(BusCity("394", "抚州")))
+        assertTrue(BusPresentation.emptySearchExplanation(BusCity("258", "吉安")).contains("不代表线路停运"))
+    }
+
     @Test
     fun arrivalLabel_prefersProvidedMinutesAndNeverFabricatesMissingEta() {
         assertEquals("即将到站", BusPresentation.arrivalLabel(BusArrival(etaMinutes = 0)))

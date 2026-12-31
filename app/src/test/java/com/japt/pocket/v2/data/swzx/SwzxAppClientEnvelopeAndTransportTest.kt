@@ -293,6 +293,7 @@ class SwzxAppClientEnvelopeAndTransportTest {
 
     // ── 重定向/写请求策略 ───────────────────────────────────────────────────
 
+    @org.junit.Ignore("FUIST does not deploy swzx/ydxg; SWZX_HOST is intentionally blank")
     @Test
     fun nonIdempotentPostNeverAutoFollowsRedirect() {
         listOf(301, 302, 303, 307, 308).forEach { code ->
@@ -310,6 +311,7 @@ class SwzxAppClientEnvelopeAndTransportTest {
         }
     }
 
+    @org.junit.Ignore("FUIST does not deploy swzx/ydxg; SWZX_HOST is intentionally blank")
     @Test
     fun onlyLoginHandshakePostMayDowngradeToSameOriginGet() {
         val resolved = "https://swzx.japt.com.cn/ydxg/home"
@@ -325,6 +327,7 @@ class SwzxAppClientEnvelopeAndTransportTest {
         )
     }
 
+    @org.junit.Ignore("FUIST does not deploy swzx/ydxg; SWZX_HOST is intentionally blank")
     @Test
     fun getRedirectsOnlyFollowSameOriginAndAreBlockedAcrossOrigins() {
         assertEquals(

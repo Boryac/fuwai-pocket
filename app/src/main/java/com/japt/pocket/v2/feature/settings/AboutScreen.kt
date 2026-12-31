@@ -1,40 +1,27 @@
 package com.japt.pocket.v2.feature.settings
 
-import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
-import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
-
-import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
-
-import com.japt.pocket.v2.core.designsystem.AppRadii
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,16 +33,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.japt.pocket.v2.BuildConfig
-import com.japt.pocket.v2.core.designsystem.AppElevation
 import com.japt.pocket.v2.core.designsystem.AppIcons
+import com.japt.pocket.v2.core.designsystem.AppRadii
 import com.japt.pocket.v2.core.designsystem.AppSpacing
+import com.japt.pocket.v2.core.designsystem.AppleCenterHudHost
+import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 import com.japt.pocket.v2.core.designsystem.Ios3dGradients
 import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
 import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.StatusPill
+import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import com.japt.pocket.v2.core.designsystem.liquidGlassTopBar
 import com.japt.pocket.v2.core.legal.FirstLaunchDisclaimerDialog
 import kotlinx.coroutines.launch
@@ -64,6 +57,7 @@ private data class OpenSourceItem(
     val name: String,
     val license: String,
     val url: String,
+    val subtitle: String? = null,
 )
 
 private data class TechStackRow(
@@ -79,6 +73,8 @@ private val TECH_STACK_ROWS = listOf(
 )
 
 private val OPEN_SOURCE_ITEMS = listOf(
+    OpenSourceItem("xyg-xjzzqy / japt-pocket", "MIT", "https://github.com/xyg-xjzzqy/japt-pocket", subtitle = "上游基线"),
+    OpenSourceItem("Yun1uo-07 / Mju-tool", "MIT", "https://github.com/Yun1uo-07/Mju-tool", subtitle = "小依洗衣协议"),
     OpenSourceItem("Kotlin", "Apache-2.0", "https://github.com/JetBrains/kotlin"),
     OpenSourceItem("Android Jetpack", "Apache-2.0", "https://developer.android.com/jetpack"),
     OpenSourceItem("Dagger Hilt", "Apache-2.0", "https://github.com/google/dagger"),
@@ -91,7 +87,7 @@ private val OPEN_SOURCE_ITEMS = listOf(
     OpenSourceItem("yehu-imei / linyu", "GitHub", "https://github.com/yehu-imei/linyu"),
 )
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AboutScreen(
     onBack: () -> Unit,
@@ -127,14 +123,18 @@ fun AboutScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
-                title = { Text("关于", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "关于",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     AppleGlassBackButton(onBack)
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = appScaffoldContainerColor(),
-                    scrolledContainerColor = appScaffoldContainerColor(),
-                ),
+                colors = appTopBarColors(),
             )
         },
     ) { padding ->
@@ -154,7 +154,7 @@ fun AboutScreen(
             // ① 名称与版本号
             PrecisionSurface(
                 shape = MaterialTheme.shapes.large,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(
@@ -172,15 +172,15 @@ fun AboutScreen(
                         iconSize = 24.dp,
                         cornerRadius = 12.dp,
                     )
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "吉通",
+                            text = "福外口袋",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "v${BuildConfig.VERSION_NAME} · 作者：笑一个",
+                            text = "v${BuildConfig.VERSION_NAME} · 非官方校园工具（基于 japt-pocket）",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -188,53 +188,9 @@ fun AboutScreen(
                 }
             }
 
-            // ② 赞助支持
-            Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
-                AboutSectionLabel("支持作者")
-
-                PrecisionSurface(
-                    onClick = onOpenSponsor,
-                    shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(AppSpacing.CardPadding),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Ios3dIconTile(
-                            systemName = "heart.fill",
-                            startColor = Ios3dGradients.Blue.first,
-                            endColor = Ios3dGradients.Blue.second,
-                            size = 46.dp,
-                            iconSize = 22.dp,
-                            cornerRadius = 12.dp,
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "赞助支持",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "请作者喝杯咖啡，感谢你的支持",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        MorphIcon(
-                            icon = AppIcons.ChevronRight,
-                            contentDescription = "查看赞助支持",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            size = 20.dp,
-                        )
-                    }
-                }
-            }
+            // ② 赞助入口暂隐：上游收款码归属未在本分支明确确认，避免误导用户
+            @Suppress("UNUSED_VARIABLE")
+            val sponsorCallbackHidden = onOpenSponsor
 
             // ②-b 法律与免责声明
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
@@ -243,12 +199,13 @@ fun AboutScreen(
                 PrecisionSurface(
                     onClick = { showDisclaimer = true },
                     shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 56.dp)
                             .padding(AppSpacing.CardPadding),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -257,7 +214,7 @@ fun AboutScreen(
                             systemName = "lock.shield.fill",
                             startColor = Ios3dGradients.Blue.first,
                             endColor = Ios3dGradients.Blue.second,
-                            size = 46.dp,
+                            size = 44.dp,
                             iconSize = 22.dp,
                             cornerRadius = 12.dp,
                         )
@@ -269,8 +226,8 @@ fun AboutScreen(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                text = "第三方开源定位、本机加密存储与使用说明",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "第三方开源定位与本机加密存储说明",
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -284,13 +241,13 @@ fun AboutScreen(
                 }
             }
 
-            // ③ 技术栈（iOS 分组键值行，告别标签胶囊堆砌）
+            // ③ 技术栈
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                 AboutSectionLabel("技术栈")
 
                 PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -298,7 +255,8 @@ fun AboutScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
@@ -312,14 +270,15 @@ fun AboutScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurface,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.End,
+                                    textAlign = TextAlign.End,
                                     modifier = Modifier.weight(1f),
                                 )
                             }
                             if (idx != TECH_STACK_ROWS.lastIndex) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = AppSpacing.CardPadding),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
                             }
                         }
@@ -333,7 +292,7 @@ fun AboutScreen(
 
                 PrecisionSurface(
                     shape = MaterialTheme.shapes.large,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -341,6 +300,7 @@ fun AboutScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clip(
                                         when {
                                             OPEN_SOURCE_ITEMS.size == 1 -> MaterialTheme.shapes.large
@@ -350,16 +310,28 @@ fun AboutScreen(
                                         },
                                     )
                                     .clickable { openUrl(item.url) }
-                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 14.dp),
+                                    .padding(horizontal = AppSpacing.CardPadding, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                Text(
-                                    text = item.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.weight(1f),
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (!item.subtitle.isNullOrBlank()) {
+                                        Text(
+                                            text = item.subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                                 StatusPill(
                                     text = item.license,
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -375,7 +347,8 @@ fun AboutScreen(
                             if (idx != OPEN_SOURCE_ITEMS.lastIndex) {
                                 HorizontalDivider(
                                     modifier = Modifier.padding(horizontal = AppSpacing.CardPadding),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                                 )
                             }
                         }

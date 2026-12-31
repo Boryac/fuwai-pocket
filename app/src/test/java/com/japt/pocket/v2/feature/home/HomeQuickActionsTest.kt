@@ -4,33 +4,37 @@ import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeQuickActionsTest {
 
     @Test
-    fun defaultGridKeepsTheOriginalFourInTheFirstRowAndProvidesFourMore() {
-        assertEquals(
-            listOf("空教室", "查成绩", "请假", "倒计时", "取快递", "宿舍电费", "校园卡", "图书馆"),
-            HomeQuickActions.default.map { it.label },
-        )
+    fun metricsRequireUsefulValuesButIncludeZeroBalance() {
+        assertFalse(hasHomeMetrics(null, null))
+        assertFalse(hasHomeMetrics(Double.NaN, 0))
+        assertTrue(hasHomeMetrics(0.0, null))
+        assertTrue(hasHomeMetrics(null, 1))
+    }
+
+    @Test
+    fun fuistDefaultGridHasEightDistinctSupportedRoutes() {
         assertEquals(
             listOf(
-                AppDestination.FreeRoom,
                 AppDestination.Grades,
-                AppDestination.Leave(0),
                 AppDestination.Countdown,
-                AppDestination.Parcel,
-                AppDestination.Electricity,
-                AppDestination.CampusCard,
+                AppDestination.YiXiaoyuan,
                 AppDestination.Library,
+                AppDestination.FreeRoom,
+                AppDestination.Notice(),
+                AppDestination.Parcel,
+                AppDestination.Xiaoyi,
             ),
             HomeQuickActions.default.map { it.destination },
         )
         assertEquals(8, HomeQuickActions.SLOT_COUNT)
         assertEquals(HomeQuickActions.SLOT_COUNT, HomeQuickActions.default.toSet().size)
+        assertTrue(HomeQuickActions.enabledActions.containsAll(HomeQuickActions.default))
     }
 
     @Test
@@ -52,37 +56,37 @@ class HomeQuickActionsTest {
 
     @Test
     fun customOrderRoundTripsThroughPreferencesString() {
-        val custom = HomeQuickAction.entries.take(8)
+        val custom = HomeQuickActions.enabledActions.reversed().take(8)
         assertEquals(custom, HomeQuickActions.decode(HomeQuickActions.encode(custom)))
     }
 
     @Test
-    fun legacyFourSlotPreferenceLoadsFirstRowAndAddsDefaultSecondRow() {
+    fun legacyFourSlotPreferenceDropsUnsupportedActionsButKeepsValidOrder() {
+        val restored = HomeQuickActions.decode("free_room,grades,leave,countdown")
         assertEquals(
-            HomeQuickActions.default,
-            HomeQuickActions.decode("free_room,grades,leave,countdown"),
+            listOf(HomeQuickAction.FREE_ROOM, HomeQuickAction.GRADES, HomeQuickAction.COUNTDOWN),
+            restored.take(3),
         )
+        assertFalse(HomeQuickAction.LEAVE in restored)
+        assertEquals(8, restored.toSet().size)
     }
 
     @Test
     fun customOrderKeepsItsPrefixAndFillsRemainingSlotsWithDefaults() {
-        val custom = listOf(
-            HomeQuickAction.PARCEL,
-            HomeQuickAction.GRADES,
-            HomeQuickAction.ELECTRICITY,
-            HomeQuickAction.LEAVE,
-        )
+        val custom = listOf(HomeQuickAction.PARCEL, HomeQuickAction.GRADES, HomeQuickAction.XIAOYI)
         val restored = HomeQuickActions.decode(HomeQuickActions.encode(custom))
-        assertEquals(custom, restored.take(4))
+        assertEquals(custom, restored.take(custom.size))
         assertEquals(HomeQuickActions.SLOT_COUNT, restored.size)
         assertEquals(restored.size, restored.toSet().size)
     }
 
     @Test
-    fun everyCatalogEntryCanBePersistedAndRestored() {
-        for (action in HomeQuickAction.entries) {
-            val layout = listOf(action) + HomeQuickActions.default.drop(1)
-            assertEquals(HomeQuickActions.normalize(layout), HomeQuickActions.decode(HomeQuickActions.encode(layout)))
+    fun everyEnabledCatalogEntryCanBePersistedAndRestored() {
+        for (action in HomeQuickActions.enabledActions) {
+            val layout = listOf(action) + HomeQuickActions.default.filterNot { it == action }
+            val restored = HomeQuickActions.decode(HomeQuickActions.encode(layout))
+            assertEquals(action, restored.first())
+            assertEquals(HomeQuickActions.normalize(layout), restored)
         }
     }
 
@@ -92,12 +96,12 @@ class HomeQuickActionsTest {
             listOf(
                 HomeQuickAction.PARCEL,
                 HomeQuickAction.GRADES,
-                HomeQuickAction.FREE_ROOM,
-                HomeQuickAction.LEAVE,
                 HomeQuickAction.COUNTDOWN,
-                HomeQuickAction.ELECTRICITY,
                 HomeQuickAction.CAMPUS_CARD,
                 HomeQuickAction.LIBRARY,
+                HomeQuickAction.FREE_ROOM,
+                HomeQuickAction.NOTICE,
+                HomeQuickAction.XIAOYI,
             ),
             HomeQuickActions.decode("parcel,removed,grades,parcel"),
         )
@@ -105,49 +109,27 @@ class HomeQuickActionsTest {
 
     @Test
     fun replaceWithUnusedActionKeepsTheOtherSevenSlotsUntouched() {
-        val result = HomeQuickActions.replace(
-            current = HomeQuickActions.default,
-            index = 2,
-            replacement = HomeQuickAction.ACADEMIC,
-        )
-        assertEquals(
-            listOf(
-                HomeQuickAction.FREE_ROOM,
-                HomeQuickAction.GRADES,
-                HomeQuickAction.ACADEMIC,
-                HomeQuickAction.COUNTDOWN,
-                HomeQuickAction.PARCEL,
-                HomeQuickAction.ELECTRICITY,
-                HomeQuickAction.CAMPUS_CARD,
-                HomeQuickAction.LIBRARY,
-            ),
-            result,
-        )
-        assertEquals(HomeQuickActions.SLOT_COUNT, result.size)
-        assertEquals(result.size, result.toSet().size)
+        val expected = HomeQuickActions.default.toMutableList().apply { this[2] = HomeQuickAction.ACADEMIC }
+        assertEquals(expected, HomeQuickActions.replace(HomeQuickActions.default, 2, HomeQuickAction.ACADEMIC))
     }
 
     @Test
     fun replacingWithAnAlreadyUsedActionSwapsBothPositionsWithoutDuplicates() {
-        val result = HomeQuickActions.replace(
-            current = HomeQuickActions.default,
-            index = 0,
-            replacement = HomeQuickAction.COUNTDOWN,
-        )
-        assertEquals(
-            listOf(
-                HomeQuickAction.COUNTDOWN,
-                HomeQuickAction.GRADES,
-                HomeQuickAction.LEAVE,
-                HomeQuickAction.FREE_ROOM,
-                HomeQuickAction.PARCEL,
-                HomeQuickAction.ELECTRICITY,
-                HomeQuickAction.CAMPUS_CARD,
-                HomeQuickAction.LIBRARY,
-            ),
-            result,
-        )
-        assertEquals(HomeQuickActions.SLOT_COUNT, result.toSet().size)
+        val expected = HomeQuickActions.default.toMutableList().apply {
+            this[0] = HomeQuickAction.COUNTDOWN
+            this[1] = HomeQuickAction.GRADES
+        }
+        assertEquals(expected, HomeQuickActions.replace(HomeQuickActions.default, 0, HomeQuickAction.COUNTDOWN))
+    }
+
+    @Test
+    fun disabledLegacyEntriesAreNeitherRestoredNorSelectable() {
+        val unavailable = listOf(HomeQuickAction.LEAVE, HomeQuickAction.ELECTRICITY, HomeQuickAction.CAMPUS_CODE)
+        for (action in unavailable) {
+            assertFalse(action in HomeQuickActions.enabledActions)
+            assertFalse(action in HomeQuickActions.decode(action.key))
+            assertEquals(HomeQuickActions.default, HomeQuickActions.replace(HomeQuickActions.default, 0, action))
+        }
     }
 
     @Test
@@ -155,7 +137,7 @@ class HomeQuickActionsTest {
         val unchanged = HomeQuickActions.default
         assertEquals(
             unchanged,
-            HomeQuickActions.replace(unchanged, 1, HomeQuickAction.GRADES),
+            HomeQuickActions.replace(unchanged, 0, HomeQuickAction.GRADES),
         )
         assertEquals(
             unchanged,
@@ -169,27 +151,12 @@ class HomeQuickActionsTest {
 
     @Test
     fun normalizeRepairsOverlongAndDuplicateInput() {
-        val repaired = HomeQuickActions.normalize(
-            listOf(
-                HomeQuickAction.PARCEL,
-                HomeQuickAction.PARCEL,
-                HomeQuickAction.GRADES,
-                HomeQuickAction.LEAVE,
-                HomeQuickAction.COUNTDOWN,
-                HomeQuickAction.NOTICE,
-            ),
-        )
+        val prefix = listOf(HomeQuickAction.PARCEL, HomeQuickAction.GRADES, HomeQuickAction.COUNTDOWN)
+        val overlong = listOf(HomeQuickAction.PARCEL) + prefix + HomeQuickActions.enabledActions
+        val repaired = HomeQuickActions.normalize(overlong)
         assertEquals(8, repaired.size)
         assertEquals(8, repaired.toSet().size)
-        assertEquals(HomeQuickAction.PARCEL, repaired[0])
-        assertEquals(HomeQuickAction.GRADES, repaired[1])
-        assertEquals(HomeQuickAction.LEAVE, repaired[2])
-        assertEquals(HomeQuickAction.COUNTDOWN, repaired[3])
-        assertEquals(HomeQuickAction.NOTICE, repaired[4])
-        assertEquals(HomeQuickAction.FREE_ROOM, repaired[5])
-        assertEquals(HomeQuickAction.ELECTRICITY, repaired[6])
-        assertEquals(HomeQuickAction.CAMPUS_CARD, repaired[7])
-        assertNotEquals(HomeQuickAction.NOTICE, repaired.last())
+        assertEquals(prefix, repaired.take(prefix.size))
     }
 
     @Test

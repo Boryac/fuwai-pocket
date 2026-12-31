@@ -11,6 +11,7 @@ import com.japt.pocket.v2.core.network.casServiceFromCasLocation
 import com.japt.pocket.v2.core.network.looksLikeCasLoginUrl
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -20,11 +21,11 @@ object LibParser {
 
     private val json = AppJson.Lenient
 
-    private val TITLE_KEYS = arrayOf("title", "bookName", "bookname", "bookTitle", "题名", "书名", "正题名", "ztm")
+    private val TITLE_KEYS = arrayOf("sm", "tsmc", "tsm", "book_name", "title", "bookName", "bookname", "bookTitle", "题名", "书名", "正题名", "ztm")
     private val AUTHOR_KEYS = arrayOf("author", "authors", "creator", "责任者", "著者", "作者", "zrz")
     private val BARCODE_KEYS = arrayOf("barcode", "barCode", "bar_code", "txm", "条码号", "条形码", "登录号", "馆藏号")
-    private val LOAN_DATE_KEYS = arrayOf("loanDate", "lendDate", "borrowDate", "借出日期", "借阅日期", "借书日期", "jcrq")
-    private val DUE_DATE_KEYS = arrayOf("dueDate", "due_date", "returnDate", "endDate", "backDate", "应还日期", "归还日期", "到期日期", "yhrq", "ghrq")
+    private val LOAN_DATE_KEYS = arrayOf("borrowTime", "jssj", "jsrq", "jcsj", "loanDate", "lendDate", "borrowDate", "借出日期", "借阅日期", "借书日期", "jcrq")
+    private val DUE_DATE_KEYS = arrayOf("limitedTime", "yhsj", "dqrq", "dueDate", "due_date", "returnDate", "endDate", "backDate", "应还日期", "归还日期", "到期日期", "yhrq", "ghrq")
     private val RENEW_COUNT_KEYS = arrayOf("renewCount", "renewTimes", "renew_num", "续借次数", "xjcs")
     private val LOCATION_KEYS = arrayOf("location", "local", "libName", "馆藏地", "馆藏地点", "分馆", "所在馆", "书库")
     private val DATE_KEYS_ALL = LOAN_DATE_KEYS + DUE_DATE_KEYS
@@ -64,6 +65,22 @@ object LibParser {
                 renewCount = o.textOf(*RENEW_COUNT_KEYS)?.trim()?.toIntOrNull(),
             )
         }
+    }
+
+    /**
+     * A portal count with no details is not an empty loan list. Null means an unrecognized
+     * or incomplete response, so the caller keeps the previous snapshot and reports failure.
+     */
+    internal fun parsePortalLoans(data: JsonElement): List<LibLoan>? {
+        val loans = parseJsonLoans(data.toString())
+        if (loans.isNotEmpty()) return loans
+        if (data is JsonArray) return if (data.isEmpty()) emptyList() else null
+        if (data !is JsonObject) return null
+        val lists = listOf("rows", "list", "records").mapNotNull { data[it] as? JsonArray }
+        val counts = listOf("count", "total", "borrowCount", "jysl", "zjs")
+            .mapNotNull { (data[it] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+        if (lists.any { it.isNotEmpty() } || counts.any { it != 0 }) return null
+        return if (lists.isNotEmpty() || counts.isNotEmpty()) emptyList() else null
     }
 
     private fun parseByHeader(table: List<Row>, baseUrl: String): List<LibLoan> {

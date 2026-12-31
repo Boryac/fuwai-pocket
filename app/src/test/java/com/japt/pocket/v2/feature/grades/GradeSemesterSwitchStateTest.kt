@@ -15,6 +15,16 @@ import org.junit.Test
 /** 切学期纯状态回归：派生数据与标题同一次切换原子更新，错学期缓存不能挂到新选中项下。 */
 class GradeSemesterSwitchStateTest {
 
+    @Test
+    fun gradeRecoveryAlwaysOpensIndependentZfLogin() {
+        for (casConnected in listOf(false, true)) {
+            assertEquals(
+                com.japt.pocket.v2.domain.auth.AuthKind.ZF,
+                GradeUiState(casConnected = casConnected, requiresZfLogin = true).preferredLoginKind,
+            )
+        }
+    }
+
     private val termA = ZfSemesterOption("2025", "3")
     private val termB = ZfSemesterOption("2025", "12")
 
@@ -28,6 +38,20 @@ class GradeSemesterSwitchStateTest {
         xnm = xnm,
         xqm = xqm,
     )
+
+    @Test
+    fun unverifiedDiskRowsAndDerivedValuesAreHiddenUntilCurrentAccountSync() {
+        val rows = listOf(grade("Fixture", "2025", "3", 90.0))
+        val unverified = GradeUiState(grades = rows, stats = ZfGradeParser.stats(rows), updatedAtMillis = 123L)
+        val display = unverified.forDisplay()
+        assertTrue(display.grades.isEmpty())
+        assertEquals(GradeStats(), display.stats)
+        assertEquals(0L, display.updatedAtMillis)
+        assertTrue(unverified.copy(zfConnected = true).forDisplay().grades.isEmpty())
+        val verified = unverified.copy(ownerVerified = true)
+        assertEquals(rows, verified.forDisplay().grades)
+        assertFalse(verified.beginSemesterSwitch(termB).ownerVerified)
+    }
 
     @Test
     fun beginSemesterSwitch_clearsEveryDerivedField_andEntersLoadingInOneUpdate() {

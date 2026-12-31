@@ -1,8 +1,9 @@
 package com.japt.pocket.v2.core.network
 
+import com.japt.pocket.v2.core.config.SchoolConfig
 import java.net.URLDecoder
 
-val CAS_LOCATION_HINTS = listOf("lyuapServer/login", "/cas/login", "cas.japt.com.cn")
+val CAS_LOCATION_HINTS: List<String> get() = SchoolConfig.CAS_LOCATION_HINTS
 
 fun looksLikeCasLoginUrl(url: String?): Boolean =
     !url.isNullOrBlank() && CAS_LOCATION_HINTS.any { url.contains(it, ignoreCase = true) }

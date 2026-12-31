@@ -12,6 +12,7 @@ import com.japt.pocket.v2.data.zf.ZfClient
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Semester
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -40,6 +41,7 @@ class RoomBookingSafetyTest {
         zfClient: ZfClient,
         accountEpoch: MutableStateFlow<Long> = MutableStateFlow(1L),
         sessionVersion: MutableStateFlow<Long> = MutableStateFlow(1L),
+        bookingVerified: Boolean = true,
     ): RoomViewModel {
         Dispatchers.setMain(dispatcher)
         val auth = mockk<AuthSessionController>()
@@ -49,13 +51,51 @@ class RoomBookingSafetyTest {
         every { auth.zfAccountEpoch } returns accountEpoch
         val schedules = mockk<ScheduleRepository>()
         every { schedules.activeSemester } returns MutableStateFlow<Semester?>(null)
-        return RoomViewModel(FreeRoomRepository(zfClient), schedules, auth).also { viewModel = it }
+        // Isolated fixture for the previously supported booking interaction; no actual transport.
+        val repo = mockk<FreeRoomRepository>()
+        every { repo.bookingVerified } returns bookingVerified
+        coEvery { repo.fetchFilterOptions() } returns com.japt.pocket.v2.data.zf.ZfRoomFilterOptions()
+        coEvery { repo.fetchActiveTerm() } coAnswers { zfClient.fetchActiveTerm() }
+        coEvery { repo.queryFreeRooms(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            com.japt.pocket.v2.data.zf.ZfRoomParser.parse(zfClient.fetchFreeRooms(
+                firstArg(), secondArg(), arg<Int>(2).toString(), arg<Int>(3).toString(),
+                arg<List<Int>>(4).joinToString(","), arg(5), arg(6),
+            ))
+        }
+        coEvery { repo.fetchBookingContext() } coAnswers { zfClient.fetchClassroomBookingContext() }
+        coEvery { repo.submitBooking(any(), any()) } coAnswers { zfClient.submitClassroomBooking(firstArg(), secondArg()) }
+        return RoomViewModel(repo, auth).also { viewModel = it }
     }
 
     @After
     fun tearDown() {
         if (::viewModel.isInitialized) viewModel.viewModelScope.cancel()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun roomWeekBoundsNeverFollowUnrelatedLocalSemester() {
+        val official = requireNotNull(com.japt.pocket.v2.data.zf.ZfAcademicParser.publicFuistCalendar("2026", "3"))
+        val sunday = java.time.LocalDate.of(2026, 12, 27)
+        assertEquals(18 to 20, resolveRoomQueryWeek(official, null, sunday))
+        assertEquals(20 to 20, resolveRoomQueryWeek(official, 30, sunday))
+        assertEquals(19 to 20, resolveRoomQueryWeek(official, 19, sunday))
+        assertNull(resolveRoomQueryWeek(null, null, sunday))
+        assertEquals(19 to 30, resolveRoomQueryWeek(null, 19, sunday))
+    }
+
+    @Test
+    fun unverifiedSchoolBookingDoesNotCallReadOrWriteEndpoint() = runTest(dispatcher) {
+        val zfClient = mockk<ZfClient>()
+        assertFalse(FreeRoomRepository(zfClient).bookingVerified)
+        val vm = createViewModel(zfClient, bookingVerified = false)
+        runCurrent()
+        vm.openBooking(RoomEntry("A101", "教学楼", "空闲", id = "room-101"))
+        vm.submitBooking("测试", "测试")
+        runCurrent()
+        assertNull(vm.state.value.bookingRoom)
+        coVerify(exactly = 0) { zfClient.fetchClassroomBookingContext() }
+        coVerify(exactly = 0) { zfClient.submitClassroomBooking(any(), any()) }
     }
 
     @Test

@@ -6,6 +6,8 @@ import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.widget.Toast
 import android.net.Uri
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -78,7 +80,10 @@ import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.hall.HolidayBatch
+import com.japt.pocket.v2.data.hall.FuistCatalogSection
+import com.japt.pocket.v2.data.hall.FuistCatalogStatus
 import com.japt.pocket.v2.data.hall.ServiceHallApp
+import com.japt.pocket.v2.data.hall.ServiceHallAccessPolicy
 import com.japt.pocket.v2.data.hall.ServiceHallRefreshOutcome
 import com.japt.pocket.v2.data.hall.ServiceHallRepository
 import com.japt.pocket.v2.data.hall.ServiceHallSnapshot
@@ -308,7 +313,107 @@ fun ServiceHallScreen(
     onBack: () -> Unit,
     onOpenLogin: (AuthKind) -> Unit,
     onOpenBpmForm: (processId: String, title: String) -> Unit,
-    viewModel: ServiceHallViewModel = hiltViewModel(),
+    viewModel: ServiceHallViewModel? = null,
+) {
+    if (!ServiceHallAccessPolicy.nativeConfigured()) {
+        // Do not instantiate the legacy ViewModel: doing so automatically requests old-school endpoints.
+        OfficialServiceHall(onBack, onOpenLogin)
+        return
+    }
+    NativeServiceHallScreen(onBack, onOpenLogin, onOpenBpmForm, viewModel ?: hiltViewModel())
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OfficialServiceHall(onBack: () -> Unit, onOpenLogin: (AuthKind) -> Unit, viewModel: FuistCatalogViewModel = hiltViewModel()) {
+    val context = LocalContext.current
+    val catalog by viewModel.state.collectAsStateWithLifecycle()
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("办事大厅") },
+                navigationIcon = { AppleGlassBackButton(onBack) },
+            )
+        },
+        containerColor = appScaffoldContainerColor(),
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(
+                    "进入 i福外 官方服务，按学校要求登录办理。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            item(key = "FUIST_CATALOG_READ_ONLY") {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("官方服务目录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("仅同步当前角色可见的目录，不提交业务或打开目录返回的链接。", style = MaterialTheme.typography.bodySmall)
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = !catalog.loading, onClick = {
+                            if (catalog.connected) viewModel.syncCatalog() else onOpenLogin(AuthKind.CAS)
+                        }) { Text(if (catalog.loading) "正在同步" else if (catalog.connected) "同步官方服务目录" else "登录后同步官方服务目录") }
+                    }
+                }
+            }
+            catalog.report?.let { report ->
+                listOf("业务直通车" to report.applications, "服务中心" to report.services).forEach { (title, section) ->
+                    item(key = "catalog_header_$title") { FuistCatalogSummary(title, section) }
+                    items(section.entries, key = null) { entry ->
+                        BentoCard(modifier = Modifier.fillMaxWidth()) {
+                            Text(entry.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (entry.subtitle.isNotBlank()) Text(entry.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            items(ServiceHallAccessPolicy.officialPages, key = { it.url }) { page ->
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(page.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(page.description, style = MaterialTheme.typography.bodySmall)
+                        Button(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(page.url)))
+                                } catch (_: ActivityNotFoundException) {
+                                    Toast.makeText(context, "设备没有可用浏览器", Toast.LENGTH_SHORT).show()
+                                } catch (_: SecurityException) {
+                                    Toast.makeText(context, "系统未允许打开浏览器", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                        ) { Text("打开官网") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FuistCatalogSummary(title: String, section: FuistCatalogSection) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Text(when (section.status) {
+            FuistCatalogStatus.LOADED -> section.count?.let { count -> "官方目录 $count 项" + if (count > section.entries.size) "，展示前 ${section.entries.size} 项" else "" } ?: "目录数量未确认"
+            FuistCatalogStatus.NOT_ENABLED -> "当前角色未确认该入口，请通过官网查看"
+            FuistCatalogStatus.UNVERIFIED -> "暂未确认目录，保留官网入口"
+        }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NativeServiceHallScreen(
+    onBack: () -> Unit,
+    onOpenLogin: (AuthKind) -> Unit,
+    onOpenBpmForm: (processId: String, title: String) -> Unit,
+    viewModel: ServiceHallViewModel,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current

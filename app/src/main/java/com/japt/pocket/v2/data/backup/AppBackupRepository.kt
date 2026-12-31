@@ -22,6 +22,16 @@ import com.japt.pocket.v2.domain.schedule.TimeTable
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -105,20 +115,90 @@ object AppBackupCodec {
 
     fun encode(payload: AppBackupPayload): String = json.encodeToString(payload)
 
+    fun readBounded(input: InputStream): String {
+        val buffer = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val remaining = MAX_BACKUP_BYTES + 1 - out.size()
+            check(remaining > 0) { "备份文件超过 4 MB 限制" }
+            val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+            if (read < 0) break
+            if (read == 0) {
+                val byte = input.read()
+                if (byte < 0) break
+                out.write(byte)
+            } else out.write(buffer, 0, read)
+            check(out.size() <= MAX_BACKUP_BYTES) { "备份文件超过 4 MB 限制" }
+        }
+        return runCatching {
+            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray())).toString()
+        }.getOrElse { error("备份文件不是有效的 UTF-8 文本") }
+    }
+
     fun decode(raw: String): AppBackupPayload {
-        if (raw.isBlank()) error("备份文件为空")
-        if (raw.toByteArray(Charsets.UTF_8).size > MAX_BACKUP_BYTES) {
-            error("备份文件超过 4 MB 上限")
+        check(raw.isNotBlank()) { "备份文件为空" }
+        check(raw.length <= MAX_BACKUP_BYTES && raw.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+            "备份文件超过 4 MB 限制"
         }
-        val parsed = runCatching {
-            json.decodeFromString(AppBackupPayload.serializer(), raw)
-        }.getOrElse {
-            error("备份文件格式无法识别，请确认选择的是吉通导出的 JSON 备份")
+        val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+            ?: error("备份文件格式无法识别")
+        val version = (root["schemaVersion"] as? JsonPrimitive)?.intOrNull ?: error("缺少备份版本")
+        check(version in 1..AppBackupPayload.CURRENT_SCHEMA_VERSION) { "不支持的备份版本：v$version" }
+        check(root.keys.containsAll(setOf("schemaVersion", "exportedAtMillis", "semesters", "timeTables", "courses", "countdowns", "uiSettings", "notificationSettings"))) {
+            "备份文件内容不完整"
         }
-        if (parsed.schemaVersion !in 1..AppBackupPayload.CURRENT_SCHEMA_VERSION) {
-            error("不支持的备份版本（v${parsed.schemaVersion}），请先升级应用后再导入")
-        }
+        check(listOf("semesters", "timeTables", "courses").all { root[it] is JsonArray } &&
+            listOf("countdowns", "uiSettings", "notificationSettings").all { root[it] is JsonObject } &&
+            (root["countdowns"] as? JsonObject)?.get("items") is JsonArray &&
+            (root["exportedAtMillis"] as? JsonPrimitive)?.content?.toLongOrNull()?.let { it > 0L } == true
+        ) { "备份文件数据结构无效" }
+        val parsed = runCatching { json.decodeFromString(AppBackupPayload.serializer(), raw) }
+            .getOrElse { error("备份文件格式无法识别") }
+        validate(parsed)
         return parsed
+    }
+
+    /** Do not export or import authenticated remote provenance as an offline local reminder. */
+    fun portableCountdowns(snapshot: CountdownSnapshot): CountdownSnapshot = CountdownSnapshot(
+        items = snapshot.items.filterNot { it.isFromServer }.map { it.copy(userModified = false) },
+    )
+
+    private fun validate(payload: AppBackupPayload) {
+        val semesters = payload.semesters
+        val tables = payload.timeTables
+        val courses = payload.courses
+        val manualItems = portableCountdowns(payload.countdowns).items
+        fun validDate(text: String, optional: Boolean = false): Boolean =
+            (optional && text.isBlank()) || runCatching { LocalDate.parse(text) }.isSuccess
+        fun validTime(text: String): Boolean = text.isBlank() || text.split('-').let { parts ->
+            parts.size in 1..2 && parts.all { runCatching { LocalTime.parse(it.trim()) }.isSuccess }
+        }
+        fun short(text: String, max: Int = 512): Boolean = text.length <= max
+        check(semesters.size <= 100 && tables.size <= 100 && courses.size <= 20000 && manualItems.size <= 10000) { "备份项目过多" }
+        val semesterIds = semesters.map { it.id }.toSet()
+        val tableIds = tables.map { it.id }.toSet()
+        check(semesterIds.size == semesters.size && semesters.all { it.id > 0 && it.term in 1..3 && it.weekStartDay in setOf(1, 7) && it.totalWeeks in 1..60 && validDate(it.startDate, true) && short(it.name) } && semesters.count { it.isActive } <= 1) { "学期数据无效" }
+        check(tableIds.size == tables.size && tables.all { table ->
+            table.id > 0 && short(table.name) && validDate(table.effectiveFrom, true) && validDate(table.effectiveTo, true) &&
+                (table.effectiveFrom.isBlank() || table.effectiveTo.isBlank() || table.effectiveFrom <= table.effectiveTo) &&
+                table.slots.size <= 64 && table.slots.map { it.index }.distinct().size == table.slots.size &&
+                table.slots.all { slot -> slot.index in 1..64 && short(slot.label) &&
+                    ((slot.start.isBlank() && slot.end.isBlank()) || (slot.startTime != null && slot.endTime != null && slot.startTime!! < slot.endTime!!)) }
+        }) { "作息表数据无效" }
+        check(courses.map { it.id }.distinct().size == courses.size && courses.all { course ->
+            course.id > 0 && course.semesterId in semesterIds && (course.timeTableId == 0L || course.timeTableId in tableIds) &&
+                course.day in 0..7 && course.sections.size <= 64 && course.sections.distinct().size == course.sections.size &&
+                course.sections.all { it in 1..64 } && course.weeks.all { it in 1..60 } && course.credit.isFinite() &&
+                listOf(course.name, course.teacher, course.room, course.campus).all { short(it) } && short(course.note, 4096)
+        }) { "课程数据或关联无效" }
+        check(manualItems.map { it.id }.distinct().size == manualItems.size && manualItems.all { item ->
+            item.id.isNotBlank() && short(item.id) && item.title.isNotBlank() && short(item.title) && validDate(item.date) && validTime(item.time) &&
+                short(item.location) && short(item.note, 4096)
+        }) { "倒计时数据无效" }
+        check(payload.notificationSettings.pinnedItemIds.size <= 80 && payload.notificationSettings.pinnedItemIds.all { short(it) } &&
+            listOf(payload.uiSettings.homeLayoutOrder, payload.uiSettings.homeLayoutHidden, payload.uiSettings.homeQuickActionIds).all { it == null || short(it, 8192) }
+        ) { "偏好设置数据无效" }
     }
 
     fun fromUiPrefs(prefs: UiPrefs): BackupUiSettings = BackupUiSettings(
@@ -184,7 +264,7 @@ class AppBackupRepository @Inject constructor(
 ) {
     suspend fun exportBackup(): AppBackupExport {
         val schedule = scheduleRepository.exportBackupData()
-        val countdowns = countdownRepository.currentSnapshot()
+        val countdowns = AppBackupCodec.portableCountdowns(countdownRepository.currentSnapshot())
         val uiPrefs = uiPrefsStore.flow.first()
         val notifPrefs = notificationPrefsStore.flow.first()
         val now = System.currentTimeMillis()
@@ -196,11 +276,11 @@ class AppBackupRepository @Inject constructor(
             courses = schedule.courses,
             countdowns = countdowns,
             uiSettings = AppBackupCodec.fromUiPrefs(uiPrefs),
-            notificationSettings = AppBackupCodec.fromNotificationPrefs(notifPrefs),
+            notificationSettings = AppBackupCodec.fromNotificationPrefs(notifPrefs).copy(pinnedItemIds = emptyList()),
         )
         val stamp = CampusTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
         return AppBackupExport(
-            fileName = "japt-backup-$stamp.json",
+            fileName = "fuist-backup-$stamp.json",
             jsonContent = AppBackupCodec.encode(payload),
             semesterCount = payload.semesters.size,
             courseCount = payload.courses.size,
@@ -215,13 +295,15 @@ class AppBackupRepository @Inject constructor(
             timeTables = payload.timeTables,
             courses = payload.courses,
         )
-        countdownRepository.replaceSnapshot(payload.countdowns)
+        val portable = AppBackupCodec.portableCountdowns(payload.countdowns)
+        countdownRepository.restoreManualBackup(portable.items)
         applyUiSettings(payload.uiSettings)
-        notificationPrefsStore.replaceAll(AppBackupCodec.toNotificationPrefs(payload.notificationSettings))
+        val currentPins = notificationPrefsStore.flow.first().pinnedItemIds
+        notificationPrefsStore.replaceAll(AppBackupCodec.toNotificationPrefs(payload.notificationSettings).copy(pinnedItemIds = currentPins))
         return AppBackupImportResult(
             semesterCount = payload.semesters.size,
             courseCount = restoredCourses,
-            countdownCount = payload.countdowns.items.size,
+            countdownCount = portable.items.size,
         )
     }
 

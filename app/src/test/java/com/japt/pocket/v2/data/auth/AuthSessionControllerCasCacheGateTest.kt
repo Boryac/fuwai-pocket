@@ -96,7 +96,7 @@ class AuthSessionControllerCasCacheGateTest {
                 CasClient.LoginResult("TGT-${firstArg<String>()}", null)
             }
         }
-        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true)
+        val zfAuthClient = mockk<ZfAuthClient>(relaxed = true).also { every { it.supportsSecureLogin } returns true }
         val dao = RecordingCacheDao()
         val cacheStore = EncryptedCacheStore(dao, FakeCipher(), Json { ignoreUnknownKeys = true })
         val controller = AuthSessionController(

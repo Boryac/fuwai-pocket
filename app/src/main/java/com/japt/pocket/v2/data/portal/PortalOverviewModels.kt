@@ -1,11 +1,12 @@
 package com.japt.pocket.v2.data.portal
 
+import com.japt.pocket.v2.core.error.SyncFailureCategory
 import kotlinx.serialization.Serializable
 
 sealed interface PortalSource<out T> {
     data object Pending : PortalSource<Nothing>
     data class Ready<T>(val value: T) : PortalSource<T>
-    data class Failed(val message: String, val needsLogin: Boolean = false) : PortalSource<Nothing>
+    data class Failed(val message: String, val needsLogin: Boolean = false, val category: SyncFailureCategory = if (needsLogin) SyncFailureCategory.SESSION_EXPIRED else SyncFailureCategory.UNKNOWN) : PortalSource<Nothing>
 }
 
 /**
@@ -25,6 +26,7 @@ data class PortalRefreshReport(
     val succeededCount: Int = 0,
     val totalCount: Int = 0,
     val persisted: Boolean = false,
+    val failureCategories: Map<String, SyncFailureCategory> = emptyMap(),
 ) {
     /** 所有来源本次都成功返回（真实空数据也算成功）。 */
     val freshComplete: Boolean
@@ -93,7 +95,7 @@ data class PortalMailSummary(
 data class PortalAcademicCalendar(
     val week: Int?,
     val totalWeeks: Int?,
-    val classCount: Int,
+    val classCount: Int?,
 )
 
 /**

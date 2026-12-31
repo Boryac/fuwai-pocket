@@ -42,6 +42,13 @@ object ZfAuthParser {
     private val DISPLAY_NONE_REGEX = Regex("""display\s*:\s*none""", RegexOption.IGNORE_CASE)
     private val KAPTCHA_IMG_REGEX = Regex("""<img\b[^>]*(?:id|src)\s*=\s*["'][^"']*kaptcha[^"']*["'][^>]*>""", RegexOption.IGNORE_CASE)
     private val YHM_INPUT_REGEX = Regex("""<input\b[^>]*name\s*=\s*["']yhm["']""", RegexOption.IGNORE_CASE)
+    private val MM_INPUT_REGEX = Regex("""<input\b[^>]*name\s*=\s*["']mm["']""", RegexOption.IGNORE_CASE)
+    fun containsLoginForm(html: String): Boolean {
+        val markup = html.replace(HTML_COMMENT_REGEX, " ").replace(SCRIPT_BLOCK_REGEX, " ")
+        return YHM_INPUT_REGEX.containsMatchIn(markup) &&
+            MM_INPUT_REGEX.containsMatchIn(markup)
+    }
+
     private val HTML_TAG_REGEX = Regex("<[^>]+>")
     private val WHITESPACE_REGEX = Regex("\\s+")
 

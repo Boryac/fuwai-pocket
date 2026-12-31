@@ -14,9 +14,18 @@ import javax.inject.Singleton
 class FreeRoomRepository @Inject constructor(
     private val zfClient: ZfClient,
 ) {
+    companion object {
+        // FUIST student classroom booking permission and request contract have not been verified.
+        const val BOOKING_VERIFIED_FOR_SCHOOL = false
+    }
+
+    val bookingVerified: Boolean get() = BOOKING_VERIFIED_FOR_SCHOOL
+
     suspend fun fetchFilterOptions(): ZfRoomFilterOptions = zfClient.fetchRoomFilterOptions()
 
     suspend fun fetchActiveTerm(): Pair<String, String>? = zfClient.fetchActiveTerm()
+
+    suspend fun fetchOfficialCalendar(xnm: String, xqm: String): ZfCalendarInfo? = zfClient.fetchOfficialCalendar(xnm, xqm)
 
     suspend fun queryFreeRooms(
         xnm: String,
@@ -44,11 +53,16 @@ class FreeRoomRepository @Inject constructor(
         }
     }
 
-    suspend fun fetchBookingContext(): ZfClassroomBookingContext =
-        zfClient.fetchClassroomBookingContext()
+    suspend fun fetchBookingContext(): ZfClassroomBookingContext {
+        if (!BOOKING_VERIFIED_FOR_SCHOOL) throw AppError.Business("学校学生教室预约权限尚未确认")
+        return zfClient.fetchClassroomBookingContext()
+    }
 
     suspend fun submitBooking(
         context: ZfClassroomBookingContext,
         request: ZfClassroomBookingRequest,
-    ): String = zfClient.submitClassroomBooking(context, request)
+    ): String {
+        if (!BOOKING_VERIFIED_FOR_SCHOOL) throw AppError.Business("学校学生教室预约权限尚未确认")
+        return zfClient.submitClassroomBooking(context, request)
+    }
 }

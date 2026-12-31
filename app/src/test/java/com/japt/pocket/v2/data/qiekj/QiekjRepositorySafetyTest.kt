@@ -480,4 +480,65 @@ class QiekjRepositorySafetyTest {
         assertNull(repository.reconcileStoppedWaterOrShower(pending))
         assertNull(repository.reconcileStoppedWaterOrShower(washer))
     }
+
+    @Test
+    fun deviceScannerRejectsLoginMigrationAndUntrustedUrlsWithoutAnyRequest() = runBlocking {
+        val token = "existing-test-account"
+        val repo = QiekjRepository(client { error("invalid scan must remain offline") }, mockTokenStore(token), newCacheStore())
+        for (raw in listOf(
+            "qiekj-login:1|replacement-test-account",
+            "qiekj-login:",
+            "https://evil.example/path/DEVICE123",
+            "https://m.qiekj.com.evil.example/path/DEVICE123?SN=SN123456",
+            "http://m.qiekj.com/device/DEVICE123",
+            "https://127.0.0.1/device/DEVICE123",
+            "https://m.qiekj.com:444/device/DEVICE123",
+            "https://user@m.qiekj.com/device/DEVICE123",
+        )) {
+            assertTrue("should reject $raw", runCatching { repo.scanAndAddDevice(raw) }.exceptionOrNull() is AppError.Business)
+            assertEquals(token, repo.currentToken())
+        }
+    }
+
+    @Test
+    fun shortLinkRejectsForeignRedirectEvenIfItContainsDeviceParameters() = runBlocking {
+        val paths = mutableListOf<String>()
+        val http = client { request ->
+            paths += request.url.toString()
+            assertNull(request.header("Authorization"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(302).message("Found")
+                .header("Location", "https://evil.example/scan?SN=SN123456")
+                .body("".toResponseBody(null)).build()
+        }
+        val repo = QiekjRepository(http, mockTokenStore("existing-test-account"), newCacheStore())
+        val initial = "https://em.qiekj.com/scan/DEVICE123"
+        assertTrue(runCatching { repo.scanAndAddDevice(initial) }.exceptionOrNull() is AppError.Business)
+        assertEquals(listOf(initial), paths)
+    }
+
+    @Test
+    fun shortLinkAllowsRelativeVendorRedirectAndDirectScanSkipsLinkRequest() = runBlocking {
+        val urls = mutableListOf<String>()
+        val http = client { request ->
+            urls += request.url.toString()
+            when (request.url.host) {
+                "em.qiekj.com" -> Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                    .code(302).message("Found").header("Location", "/scan?SN=SN123456")
+                    .body("".toResponseBody(null)).build()
+                "userapi.qiekj.com" -> jsonResponse(request,
+                    """{"success":true,"code":0,"data":{"goodsId":"device-test","goodsName":"测试设备"}}""")
+                else -> error("Unexpected host")
+            }
+        }
+        val repo = QiekjRepository(http, mockTokenStore("existing-test-account"), newCacheStore())
+        assertEquals("device-test", repo.scanAndAddDevice("https://em.qiekj.com/scan/DEVICE123").goodsId)
+        assertEquals(listOf("https://em.qiekj.com/scan/DEVICE123", "https://userapi.qiekj.com/goods/scan/v2"), urls)
+        urls.clear()
+        assertEquals("device-test", repo.scanAndAddDevice("https://m.qiekj.com/scan?NQT=N123456").goodsId)
+        assertEquals(listOf("https://userapi.qiekj.com/goods/scan/v2"), urls)
+        urls.clear()
+        assertEquals("device-test", repo.scanAndAddDevice("QE123456").goodsId)
+        assertEquals(listOf("https://userapi.qiekj.com/goods/scan/v2"), urls)
+    }
 }

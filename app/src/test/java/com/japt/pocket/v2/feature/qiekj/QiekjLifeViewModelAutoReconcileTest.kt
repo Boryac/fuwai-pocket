@@ -191,4 +191,51 @@ class QiekjLifeViewModelAutoReconcileTest {
             testScheduler.runCurrent()
         }
     }
+
+    @Test
+    fun deviceScanAndInvalidExplicitLoginScanNeverReplaceCurrentAccount() = runTest(dispatcher) {
+        val token = "existing-test-account"
+        val requests = AtomicInteger(0)
+        val http = OkHttpClient.Builder().addInterceptor {
+            requests.incrementAndGet()
+            error("invalid scan must remain offline")
+        }.build()
+        val cache = EncryptedCacheStore(InMemoryCacheDao(), FakeCipher(), Json { ignoreUnknownKeys = true })
+        val repo = QiekjRepository(http, mockTokenStore(token), cache)
+        val vm = QiekjLifeViewModel(repo)
+        val collector = backgroundScope.launch { vm.state.collect {} }
+        try {
+            // EncryptedCacheStore.observe uses Dispatchers.Default, not the virtual Main scheduler.
+            // Pump Main while awaiting real cache-flow emissions, without advancing auto-refresh time.
+            fun awaitState(description: String, condition: () -> Boolean) {
+                val deadline = System.nanoTime() + 5_000_000_000L
+                while (!condition() && System.nanoTime() < deadline) {
+                    testScheduler.runCurrent()
+                    Thread.sleep(10)
+                }
+                assertTrue(description, condition())
+            }
+            awaitState("initial account state must be collected") { vm.state.value.loggedIn }
+            vm.scanAndAdd("qiekj-login:1|replacement-test-account")
+            awaitState("device scanner must reject login migration") {
+                vm.state.value.error.orEmpty().contains("账号登录入口")
+            }
+            assertEquals(token, repo.currentToken())
+            vm.importLoginScan("https://m.qiekj.com/scan?SN=SN123456")
+            awaitState("explicit login scanner must reject device QR") {
+                vm.state.value.error.orEmpty().contains("不是有效")
+            }
+            assertEquals(token, repo.currentToken())
+            vm.importLoginScan(null)
+            awaitState("lost ephemeral login scan requests rescan") {
+                vm.state.value.error.orEmpty().contains("重新扫码")
+            }
+            assertEquals(token, repo.currentToken())
+            assertEquals(0, requests.get())
+        } finally {
+            vm.viewModelScope.cancel()
+            collector.cancel()
+            testScheduler.runCurrent()
+        }
+    }
 }

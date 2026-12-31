@@ -67,6 +67,7 @@ class SettingsViewModelChatAccessTest {
             updateRepository = updateRepository,
             homeLayoutEditCoordinator = mockk<HomeLayoutEditCoordinator>(relaxed = true),
             chatRepository = chat,
+            chatAvailable = true,
         )
     }
 

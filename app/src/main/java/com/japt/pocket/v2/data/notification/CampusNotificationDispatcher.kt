@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import com.japt.pocket.v2.core.config.SchoolConfig
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -150,7 +151,7 @@ class CampusNotificationDispatcher @Inject constructor(
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
-            .setSubText("吉通 · ${category.labelZh}")
+            .setSubText("福外口袋 · ${category.labelZh}")
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
@@ -193,7 +194,7 @@ class CampusNotificationDispatcher @Inject constructor(
             .setContentTitle(spec.title)
             .setContentText(spec.subtitle)
             .setStyle(Notification.BigTextStyle().bigText(spec.subtitle))
-            .setSubText("吉通 · ${spec.scenario.labelZh}")
+            .setSubText("福外口袋 · ${spec.scenario.labelZh}")
             .setCategory(Notification.CATEGORY_STATUS)
             .setAutoCancel(!spec.ongoing)
             .setContentIntent(pi)
@@ -210,7 +211,17 @@ class CampusNotificationDispatcher @Inject constructor(
         fun ensureAllChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java) ?: return
             NotificationCategory.entries.forEach { cat ->
-                if (manager.getNotificationChannel(cat.channelId) != null) return@forEach
+                // Keep user-controlled importance/vibration settings on upgrades.
+                val existing = manager.getNotificationChannel(cat.channelId)
+                if (cat == NotificationCategory.CHAT && !SchoolConfig.chatEnabled) return@forEach
+                if (existing != null) {
+                    if (existing.name.toString() != cat.labelZh || existing.description != cat.summaryZh) {
+                        existing.name = cat.labelZh
+                        existing.description = cat.summaryZh
+                        manager.createNotificationChannel(existing)
+                    }
+                    return@forEach
+                }
                 val importance = when (cat) {
                     NotificationCategory.CLASS,
                     NotificationCategory.EXAM,
@@ -233,7 +244,7 @@ class CampusNotificationDispatcher @Inject constructor(
                 "xiaomi" in m || "redmi" in m || "poco" in m -> listOf(
                     "小米 / 澎湃 OS：应用设置 → 省电策略 → 选择「无限制」",
                     "权限管理 → 开启「自启动」与「锁屏显示 / 悬浮通知」",
-                    "多任务卡片下拉锁定「吉通」，避免后台清理中断课前闹钟",
+                    "多任务卡片下拉锁定「福外口袋」，避免后台清理中断课前闹钟",
                 )
                 "huawei" in m || "honor" in m -> listOf(
                     "华为 / 荣耀：设置 → 应用 → 应用启动管理 → 关闭自动管理，开启允许自启动与后台活动",
@@ -248,11 +259,11 @@ class CampusNotificationDispatcher @Inject constructor(
                     "设置 → 电池 → 后台耗电管理 → 选择「允许后台高耗电」",
                 )
                 "samsung" in m -> listOf(
-                    "三星 One UI：设置 → 电池 → 后台使用限制 → 将「吉通」加入「不受限制」列表",
+                    "三星 One UI：设置 → 电池 → 后台使用限制 → 将「福外口袋」加入「不受限制」列表",
                     "确认已开启「闹钟和提醒」精确闹钟权限",
                 )
                 else -> listOf(
-                    "系统设置 → 电池优化 → 将「吉通」设为「不优化 / 无限制」",
+                    "系统设置 → 电池优化 → 将「福外口袋」设为「不优化 / 无限制」",
                     "开启通知权限与「精确闹钟」权限，确保课前与考试提醒准时送达",
                 )
             }

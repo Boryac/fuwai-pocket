@@ -43,7 +43,16 @@ class ServiceHallRepository @Inject constructor(
      * 分源拉取并按结果合并：空列表是有效新结果；单源失败保留旧值并返回 Partial；
      * 只有全部来源成功才写缓存并允许页面推进新鲜时间戳。
      */
-    suspend fun refreshAllOutcome(): ServiceHallRefreshOutcome = coroutineScope {
+    suspend fun refreshAllOutcome(): ServiceHallRefreshOutcome =
+        refreshAllOutcome(ServiceHallAccessPolicy.nativeConfigured())
+
+    /** Exercise the same gated legacy cache protocol when a school genuinely configures it. */
+    internal suspend fun refreshAllOutcome(nativeConfigured: Boolean): ServiceHallRefreshOutcome = coroutineScope {
+        if (!nativeConfigured) {
+            return@coroutineScope ServiceHallRefreshOutcome.Failed(
+                AppError.Business("请通过 i福外 官网办理校内事务"),
+            )
+        }
         val epoch = authSession.currentCasAccountEpoch()
         val prev = cacheStore.get(CACHE_KEY, ServiceHallSnapshot.serializer())?.value
             ?: ServiceHallSnapshot()
@@ -88,6 +97,7 @@ class ServiceHallRepository @Inject constructor(
 
     /** 尝试拉取单条事务的详情与潜在 BPM `processId`。 */
     suspend fun resolveAppDetail(app: ServiceHallApp): ServiceHallApp {
+        if (!ServiceHallAccessPolicy.nativeConfigured()) throw AppError.Business("请通过 i福外 官网办理校内事务")
         if (app.canRunNativeBpm && app.description.isNotBlank()) return app
         val env = try {
             portalClient.get(
@@ -117,6 +127,7 @@ class ServiceHallRepository @Inject constructor(
 
     /** 学生处于「待返校」状态时，一键提交返校确认。 */
     suspend fun confirmHolidayBack(batch: HolidayBatch): String {
+        if (!ServiceHallAccessPolicy.nativeConfigured()) throw AppError.Business("请通过 i福外 官网办理返校确认")
         val body = buildJsonObject {
             put("djid", batch.djId)
             put("xsid", batch.studentId)

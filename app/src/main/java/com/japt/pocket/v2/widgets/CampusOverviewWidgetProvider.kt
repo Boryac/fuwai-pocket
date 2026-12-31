@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.widget.RemoteViews
+import android.view.View
 import com.japt.pocket.v2.R
 import com.japt.pocket.v2.core.navigation.NotificationRoute
 import com.japt.pocket.v2.data.widget.WidgetSnapshotStore
@@ -54,12 +55,8 @@ class CampusOverviewWidgetProvider : AppWidgetProvider() {
                 schedule = store.readSchedule(),
                 countdowns = store.readCountdowns(),
             )
-            val elecColor = context.getColor(
-                if (content.electricityLow) R.color.widget_ios_danger else R.color.widget_ios_accent,
-            )
             val homePi = IosWidgetSupport.openRouteIntent(context, IosWidgetSupport.REQ_LAUNCH_CAMPUS, NotificationRoute.HOME)
             val cardPi = IosWidgetSupport.openRouteIntent(context, IosWidgetSupport.REQ_LAUNCH_CARD, NotificationRoute.CAMPUS_CARD)
-            val elecPi = IosWidgetSupport.openRouteIntent(context, IosWidgetSupport.REQ_LAUNCH_ELECTRICITY, NotificationRoute.ELECTRICITY)
             val schedPi = IosWidgetSupport.openRouteIntent(context, IosWidgetSupport.REQ_LAUNCH_SCHEDULE, NotificationRoute.SCHEDULE)
             val examPi = IosWidgetSupport.openRouteIntent(context, IosWidgetSupport.REQ_LAUNCH_COUNTDOWN, NotificationRoute.COUNTDOWN)
             val refreshPi = IosWidgetSupport.refreshBroadcastIntent(
@@ -71,15 +68,13 @@ class CampusOverviewWidgetProvider : AppWidgetProvider() {
             // 4×2 Medium
             val medium = RemoteViews(context.packageName, R.layout.widget_campus_medium).apply {
                 setTextViewText(R.id.widget_campus_updated, content.updatedText)
-                setTextViewText(R.id.widget_campus_balance, content.balanceText)
-                setTextViewText(R.id.widget_campus_elec, content.electricityText)
-                setTextColor(R.id.widget_campus_elec, elecColor)
+                setTextViewText(R.id.widget_campus_balance, "官方入口")
+                setViewVisibility(R.id.widget_campus_elec_tile, View.GONE)
                 setTextViewText(R.id.widget_campus_next_label, content.nextLabel)
                 setTextViewText(R.id.widget_campus_next_value, content.nextTitle)
                 setTextViewText(R.id.widget_campus_next_sub, content.nextSub)
                 setOnClickPendingIntent(R.id.widget_campus_root, homePi)
                 setOnClickPendingIntent(R.id.widget_campus_card_tile, cardPi)
-                setOnClickPendingIntent(R.id.widget_campus_elec_tile, elecPi)
                 setOnClickPendingIntent(R.id.widget_campus_next_tile, schedPi)
                 setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPi)
             }
@@ -87,10 +82,8 @@ class CampusOverviewWidgetProvider : AppWidgetProvider() {
             // 4×4 Large
             val large = RemoteViews(context.packageName, R.layout.widget_campus_large).apply {
                 setTextViewText(R.id.widget_campus_updated, content.updatedText)
-                setTextViewText(R.id.widget_campus_balance, content.balanceText)
-                setTextViewText(R.id.widget_campus_elec, content.electricityText)
-                setTextColor(R.id.widget_campus_elec, elecColor)
-                setTextViewText(R.id.widget_campus_room, content.roomText)
+                setTextViewText(R.id.widget_campus_balance, "官方入口")
+                setViewVisibility(R.id.widget_campus_elec_tile, View.GONE)
                 setTextViewText(R.id.widget_campus_next_label, content.nextLabel)
                 setTextViewText(R.id.widget_campus_next_value, content.nextTitle)
                 setTextViewText(R.id.widget_campus_next_sub, content.nextSub)
@@ -98,7 +91,6 @@ class CampusOverviewWidgetProvider : AppWidgetProvider() {
                 setTextViewText(R.id.widget_campus_exam_badge, content.examBadge)
                 setOnClickPendingIntent(R.id.widget_campus_root, homePi)
                 setOnClickPendingIntent(R.id.widget_campus_card_tile, cardPi)
-                setOnClickPendingIntent(R.id.widget_campus_elec_tile, elecPi)
                 setOnClickPendingIntent(R.id.widget_campus_next_tile, schedPi)
                 setOnClickPendingIntent(R.id.widget_campus_exam_tile, examPi)
                 setOnClickPendingIntent(R.id.widget_refresh_btn, refreshPi)

@@ -23,6 +23,7 @@ internal data class HomeRefreshStatus(
     val globalError: String? = null,
     val overviewOverride: PortalOverviewSnapshot? = null,
     val overviewOverrideAt: Long = 0L,
+    val overviewOverrideEpoch: Long? = null,
     val overviewStale: Boolean = false,
     val overviewPartial: Boolean = false,
     val overviewFailures: List<String> = emptyList(),
@@ -42,6 +43,18 @@ internal data class HomeRefreshOutcome(
 )
 
 internal object HomeRefreshPolicy {
+    private const val TEACHING_SUCCESS_INTERVAL_MS = 30 * 60_000L
+    private const val TEACHING_RETRY_INTERVAL_MS = 5 * 60_000L
+
+    fun isTeachingRefreshDue(now: Long, completedAt: Long?, failed: Boolean): Boolean {
+        if (completedAt == null) return true
+        val interval = if (failed) TEACHING_RETRY_INTERVAL_MS else TEACHING_SUCCESS_INTERVAL_MS
+        return now - completedAt !in 0 until interval
+    }
+
+    fun isSourceStale(now: Long, updatedAt: Long, maxAge: Long): Boolean =
+        updatedAt <= 0L || now - updatedAt > maxAge
+
     /**
      * 只有本代次刷新协程仍是最新、且 CAS 账号代次未变化时才允许写入 HomeViewModel 状态。
      * 旧账号/旧 job 的迟到结果与 finally 都过不了这道门。
@@ -76,6 +89,14 @@ internal object HomeRefreshPolicy {
     fun classifyReportFailures(report: PortalRefreshReport): SyncFailureCategory? {
         if (report.requiresLogin) return SyncFailureCategory.SESSION_EXPIRED
         if (report.failures.isEmpty()) return null
+        val typed = report.failureCategories.values
+        if (typed.isNotEmpty()) {
+            return when {
+                SyncFailureCategory.API_CHANGED in typed -> SyncFailureCategory.API_CHANGED
+                SyncFailureCategory.NETWORK in typed -> SyncFailureCategory.NETWORK
+                else -> SyncFailureCategory.UNKNOWN
+            }
+        }
         val joined = report.failures.joinToString(" ")
         val lower = joined.lowercase()
         return when {
@@ -103,7 +124,8 @@ internal object HomeRefreshPolicy {
             stale = report.stale,
             partial = report.partialFailure,
             failedSources = report.failures,
-            canHeal = !silent && report.failures.isNotEmpty() && !report.requiresLogin,
+            canHeal = !silent && report.failures.isNotEmpty() && !report.requiresLogin &&
+                (report.failureCategories.isEmpty() || SyncFailureCategory.NETWORK in report.failureCategories.values),
             failureCategory = category,
         )
     }

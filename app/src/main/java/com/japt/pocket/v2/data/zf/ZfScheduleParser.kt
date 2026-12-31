@@ -62,50 +62,14 @@ object ZfScheduleParser {
      * 只有响应是合法 JSON、包含课表容器（或 total=0）且没有业务失败标志时才返回 Data。
      */
     fun parseChecked(raw: String): ZfRowsResult<List<KbEntry>> {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) {
-            return ZfRowsResult.Failure("课表接口返回空响应，可能登录已失效，请重新登录后重试。")
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "课表", allowSchedulePair = true)) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value
         }
-        val root = runCatching { json.parseToJsonElement(trimmed) }.getOrNull()
-            ?: return ZfRowsResult.Failure("课表数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
-        if (root !is JsonObject && root !is JsonArray) {
-            return ZfRowsResult.Failure("课表数据格式异常，可能登录已失效或教务接口变更，请重新登录后重试。")
+        val entries = rows.map { row ->
+            rowToEntry(row) ?: return ZfRowsResult.Failure("课表包含时间或周次无法识别的课程，已保留原课表。")
         }
-        val entries = parseElement(root)
-        ZfResponseChecks.businessFailure(root, hasRows = entries.isNotEmpty())?.let {
-            return ZfRowsResult.Failure(it)
-        }
-        val containerArrays = scheduleRowArrays(root)
-        val explicit = hasScheduleContainer(root) || ZfResponseChecks.totalIsZero(root)
-        if (!explicit) {
-            return ZfRowsResult.Failure("课表响应中未找到课程列表，可能登录已失效或接口变更，请重新登录后重试。")
-        }
-        // 容器里明明有记录却一门课都识别不出来：属于结构异常（教务改版/错误页），不能当成真实空课表。
-        if (entries.isEmpty() && containerArrays.any { it.isNotEmpty() }) {
-            return ZfRowsResult.Failure("课表数据格式异常（未识别到课程字段），已保留原有课表，请稍后重试。")
-        }
-        return ZfRowsResult.Data(entries, explicitRows = true)
-    }
-
-    private fun scheduleRowArrays(node: JsonElement): List<JsonArray> = when (node) {
-        is JsonArray -> listOf(node)
-        is JsonObject -> node.flatMap { (key, value) ->
-            when {
-                key in KB_CONTAINER_KEYS && value is JsonArray -> listOf(value)
-                value is JsonObject -> scheduleRowArrays(value)
-                else -> emptyList()
-            }
-        }
-        else -> emptyList()
-    }
-
-    private fun hasScheduleContainer(node: JsonElement): Boolean = when (node) {
-        is JsonArray -> true
-        is JsonObject -> node.any { (key, value) ->
-            (key in KB_CONTAINER_KEYS && value is JsonArray) ||
-                (value is JsonObject && hasScheduleContainer(value))
-        }
-        else -> false
+        return ZfRowsResult.Data(entries.distinct())
     }
 
     fun parseElement(root: JsonElement): List<KbEntry> =
@@ -142,10 +106,12 @@ object ZfScheduleParser {
         if (name.isBlank()) return null
         val day = row.dayOfWeek()
         val sections = expandInts(row.textOf(*SECTION_KEYS).orEmpty())
-        val weeks = row.weeksOf().ifEmpty {
-            if (day == 0 && sections.isEmpty()) emptySet() else (1..25).toSet()
-        }
-        if (day == 0 && sections.isEmpty() && weeks.isEmpty()) return null
+        val weeks = row.weeksOf()
+        val hasDay = row.textOf(*DAY_KEYS, *DAY_NAME_KEYS)?.isNotBlank() == true
+        val hasSections = row.textOf(*SECTION_KEYS)?.isNotBlank() == true
+        val scheduled = hasDay || hasSections
+        // A practice row may specify only weeks. Never synthesize missing day, section or week.
+        if (weeks.isEmpty() || (scheduled && (day !in 1..7 || sections.isEmpty() || sections.any { it !in 1..30 }))) return null
         val teacher = row.textOf(*TEACHER_KEYS)
             ?: (row["SKJS"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonObject)?.textOf("XM", "xm") }

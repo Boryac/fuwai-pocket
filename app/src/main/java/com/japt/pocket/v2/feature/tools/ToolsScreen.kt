@@ -3,7 +3,6 @@ package com.japt.pocket.v2.feature.tools
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
 
 import com.japt.pocket.v2.core.designsystem.AppRadii
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.japt.pocket.v2.core.config.SchoolConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,6 +38,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -45,41 +49,28 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import com.japt.pocket.v2.core.designsystem.AppElevation
-import com.japt.pocket.v2.core.designsystem.AppCenterHudBus
-import com.japt.pocket.v2.core.designsystem.AppIcons
 import com.japt.pocket.v2.core.designsystem.AppSpacing
 import com.japt.pocket.v2.core.designsystem.HyperPageHeader
 import com.japt.pocket.v2.core.designsystem.Ios3dGradients
 import com.japt.pocket.v2.core.designsystem.Ios3dIconTile
-import com.japt.pocket.v2.core.designsystem.MorphGlyph
-import com.japt.pocket.v2.core.designsystem.MorphIcon
 import com.japt.pocket.v2.core.designsystem.PrecisionSurface
 import com.japt.pocket.v2.core.designsystem.hyperSpringPress
 import com.japt.pocket.v2.core.designsystem.tabular
 import io.github.neoruaa.glasmio.ui.GlasmioCardTitle
-import com.japt.pocket.v2.data.auth.AuthSessionController
-import com.japt.pocket.v2.data.campuscode.CampusCodeRepository
 import com.japt.pocket.v2.data.countdown.CountdownRepository
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
-import com.japt.pocket.v2.domain.auth.AuthKind
-import com.japt.pocket.v2.domain.chat.ChatGateway
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 data class ToolsUiState(
-    val casConnected: Boolean = false,
-    val zfConnected: Boolean = false,
     val upcomingCountdownCount: Int = 0,
     val chatEnabled: Boolean = false,
     val parcelModuleEnabled: Boolean = true,
@@ -88,37 +79,15 @@ data class ToolsUiState(
 
 @HiltViewModel
 class ToolsViewModel @Inject constructor(
-    private val authSession: AuthSessionController,
     countdownRepo: CountdownRepository,
-    private val uiPrefsStore: UiPrefsStore,
-    private val chatGateway: ChatGateway,
-    private val campusCodeRepository: CampusCodeRepository,
+    uiPrefsStore: UiPrefsStore,
 ) : ViewModel() {
-    init {
-        // 延后到页签切入动效结束后再在 IO 线程同步入口权限与预热吉职码会话，避免与首帧抢占主线程。
-        viewModelScope.launch(Dispatchers.IO) {
-            delay(400L)
-            val account = authSession.accountInfo.value
-            val studentId = account.casAccountHint?.takeIf { it.isNotBlank() }
-                ?: account.zfAccountHint?.takeIf { it.isNotBlank() }
-                ?: return@launch
-            chatGateway.accessStatus(studentId)
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            delay(400L)
-            campusCodeRepository.prewarmSessionIfConnected()
-        }
-    }
-
     val state: StateFlow<ToolsUiState> = combine(
-        authSession.connectedKinds,
         countdownRepo.observeAll(),
         uiPrefsStore.flow,
         minuteTicker(),
-    ) { kinds, countdowns, prefs, _ ->
+    ) { countdowns, prefs, _ ->
         ToolsUiState(
-            casConnected = AuthKind.CAS in kinds,
-            zfConnected = AuthKind.ZF in kinds,
             upcomingCountdownCount = countdowns.count { !it.isPast },
             chatEnabled = prefs.chatEnabled,
             parcelModuleEnabled = prefs.parcelModuleEnabled,
@@ -139,19 +108,97 @@ private fun minuteTicker() = flow {
     }
 }
 
-private data class ToolEntry(
+internal data class ToolEntry(
     val title: String,
     val symbolName: String,
     val gradient: Pair<Color, Color>,
-    val destination: AppDestination? = null,
+    val destination: AppDestination,
     val badge: String? = null,
-    val enabled: Boolean = true,
 )
 
-private data class ToolSection(
+internal data class ToolSection(
     val title: String,
     val entries: List<ToolEntry>,
 )
+
+internal fun toolSections(state: ToolsUiState): List<ToolSection> = listOf(
+    ToolSection(
+        title = "教务学习",
+        entries = listOf(
+            ToolEntry("成绩查询", "chart.bar.fill", Ios3dGradients.Blue, AppDestination.Grades),
+            ToolEntry("空教室", "building.2.fill", Ios3dGradients.Indigo, AppDestination.FreeRoom),
+            ToolEntry(
+                title = "考试与倒计时",
+                symbolName = "timer",
+                gradient = Ios3dGradients.Orange,
+                destination = AppDestination.Countdown,
+                badge = state.upcomingCountdownCount.takeIf { it > 0 }?.let { if (it > 9) "9+" else it.toString() },
+            ),
+            ToolEntry("校历选课", "calendar", Ios3dGradients.Red, AppDestination.Academic),
+        ),
+    ),
+    ToolSection(
+        title = "校园生活",
+        entries = buildList {
+            if (state.campusCardModuleEnabled && SchoolConfig.ENABLE_CAMPUS_CARD) {
+                add(ToolEntry("校园卡", "creditcard.fill", Ios3dGradients.Blue, AppDestination.YiXiaoyuan))
+            }
+            if (SchoolConfig.ENABLE_ELECTRICITY) {
+                add(ToolEntry("宿舍电费", "bolt.fill", Ios3dGradients.Amber, AppDestination.Electricity))
+            }
+            if (SchoolConfig.ENABLE_CHARGING) {
+                add(ToolEntry("闪开充电", "bolt.car.fill", Ios3dGradients.Green, AppDestination.Charging))
+            }
+            if (state.parcelModuleEnabled) {
+                add(ToolEntry("取快递", "shippingbox.fill", Ios3dGradients.Orange, AppDestination.Parcel))
+            }
+            if (SchoolConfig.ENABLE_XIAOYI) {
+                add(ToolEntry("小依洗衣", "water.waves", Ios3dGradients.Cyan, AppDestination.Xiaoyi))
+            }
+            if (SchoolConfig.ENABLE_QIEKJ) {
+                add(ToolEntry("胖乖生活", "water.waves", Ios3dGradients.Teal, AppDestination.QiekjLife))
+            }
+            if (SchoolConfig.ENABLE_QZXY) {
+                add(ToolEntry("趣智热水", "drop.fill", Ios3dGradients.Cyan, AppDestination.QzxyWater))
+            }
+        },
+    ),
+    ToolSection(
+        title = "图书与资源",
+        entries = listOf(
+            ToolEntry("图书馆", "books.vertical.fill", Ios3dGradients.Purple, AppDestination.Library),
+            ToolEntry("校园指南", "safari.fill", Ios3dGradients.Blue, AppDestination.CampusGuide),
+        ),
+    ),
+    ToolSection(
+        title = "校园事务",
+        entries = buildList {
+            add(ToolEntry("办事大厅", "rectangle.grid.2x2.fill", Ios3dGradients.Blue, AppDestination.ServiceHall))
+            if (SchoolConfig.bpmConfigured) {
+                add(ToolEntry("学生请假", "doc.text.fill", Ios3dGradients.Teal, AppDestination.Leave(0)))
+            }
+            add(ToolEntry("消息待办", "bell.badge.fill", Ios3dGradients.Red, AppDestination.MessageCenter))
+            if (SchoolConfig.swzxConfigured) {
+                add(ToolEntry("志愿服务", "heart.fill", Ios3dGradients.Pink, AppDestination.Volunteer))
+            }
+            add(ToolEntry("通知公告", "megaphone.fill", Ios3dGradients.Amber, AppDestination.Notice()))
+            if (SchoolConfig.logisticsConfigured) {
+                add(ToolEntry("后勤报修", "wrench.and.screwdriver.fill", Ios3dGradients.Blue, AppDestination.Logistics(0)))
+                add(ToolEntry("失物二手", "bag.fill", Ios3dGradients.Pink, AppDestination.Logistics(2)))
+            }
+            if (SchoolConfig.chatEnabled && state.chatEnabled) {
+                add(ToolEntry("聊天", "bubble.left.and.bubble.right.fill", Ios3dGradients.Green, AppDestination.Chat))
+            }
+        },
+    ),
+    ToolSection(
+        title = "出行",
+        entries = listOf(
+            ToolEntry("火车票查询", "tram.fill", Ios3dGradients.Indigo, AppDestination.TrainTickets),
+            ToolEntry("公交查询", "bus.fill", Ios3dGradients.Green, AppDestination.BusQuery),
+        ),
+    ),
+).filter { it.entries.isNotEmpty() }
 
 @Composable
 fun ToolsScreen(
@@ -168,86 +215,8 @@ fun ToolsScreen(
         if (scrollToTopTick > 0) listState.animateScrollToItem(0)
     }
 
-    val sections = remember(
-        state.upcomingCountdownCount,
-        state.chatEnabled,
-        state.parcelModuleEnabled,
-        state.campusCardModuleEnabled,
-    ) {
-        buildList {
-            addAll(
-                listOf(
-            ToolSection(
-                title = "学业",
-                entries = listOf(
-                    ToolEntry("成绩查询", "chart.bar.fill", Ios3dGradients.Blue, AppDestination.Grades),
-                    ToolEntry("空教室", "building.2.fill", Ios3dGradients.Indigo, AppDestination.FreeRoom),
-                    ToolEntry(
-                        title = "倒计时",
-                        symbolName = "timer",
-                        gradient = Ios3dGradients.Orange,
-                        destination = AppDestination.Countdown,
-                        badge = state.upcomingCountdownCount.takeIf { it > 0 }?.let { if (it > 9) "9+" else it.toString() },
-                    ),
-                    ToolEntry("校历选课", "calendar", Ios3dGradients.Red, AppDestination.Academic),
-                ),
-            ),
-            ToolSection(
-                title = "校园卡与支付",
-                entries = buildList {
-                    if (state.campusCardModuleEnabled) {
-                        add(ToolEntry("吉职码", "qrcode", Ios3dGradients.Cyan, AppDestination.CampusCode))
-                        add(ToolEntry("校园卡", "creditcard.fill", Ios3dGradients.Blue, AppDestination.CampusCard))
-                        add(ToolEntry("宿舍电费", "bolt.fill", Ios3dGradients.Amber, AppDestination.Electricity))
-                    }
-                    add(ToolEntry("闪开充电", "bolt.car.fill", Ios3dGradients.Green, AppDestination.Charging))
-                },
-            ),
-            ToolSection(
-                title = "宿舍与校园生活",
-                entries = buildList {
-                    if (state.parcelModuleEnabled) {
-                        add(ToolEntry("取快递", "shippingbox.fill", Ios3dGradients.Orange, AppDestination.Parcel))
-                    }
-                    add(ToolEntry("趣智热水", "drop.fill", Ios3dGradients.Cyan, AppDestination.QzxyWater))
-                    add(ToolEntry("胖乖生活", "water.waves", Ios3dGradients.Teal, AppDestination.QiekjLife))
-                    add(ToolEntry("后勤报修", "wrench.and.screwdriver.fill", Ios3dGradients.Blue, AppDestination.Logistics(0)))
-                    add(ToolEntry("失物二手", "bag.fill", Ios3dGradients.Pink, AppDestination.Logistics(2)))
-                    add(ToolEntry("图书馆", "books.vertical.fill", Ios3dGradients.Purple, AppDestination.Library))
-                    add(ToolEntry("校园指南", "safari.fill", Ios3dGradients.Blue, AppDestination.CampusGuide))
-                },
-            ),
-            ToolSection(
-                title = "交通",
-                entries = listOf(
-                    ToolEntry("火车票查询", "tram.fill", Ios3dGradients.Indigo, AppDestination.TrainTickets),
-                    ToolEntry("公交查询", "bus.fill", Ios3dGradients.Green, AppDestination.BusQuery),
-                ),
-            ),
-            ToolSection(
-                title = "校园服务",
-                entries = listOf(
-                    ToolEntry("办事大厅", "rectangle.grid.2x2.fill", Ios3dGradients.Blue, AppDestination.ServiceHall),
-                    ToolEntry("学生请假", "doc.text.fill", Ios3dGradients.Teal, AppDestination.Leave(0)),
-                    ToolEntry("消息待办", "bell.badge.fill", Ios3dGradients.Red, AppDestination.MessageCenter),
-                    ToolEntry("志愿服务", "heart.fill", Ios3dGradients.Pink, AppDestination.Volunteer),
-                    ToolEntry("通知公告", "megaphone.fill", Ios3dGradients.Amber, AppDestination.Notice()),
-                ),
-            ),
-                ),
-            )
-            if (state.chatEnabled) {
-                add(
-                    ToolSection(
-                        title = "交流",
-                        entries = listOf(
-                            ToolEntry("聊天", "bubble.left.and.bubble.right.fill", Ios3dGradients.Green, AppDestination.Chat),
-                        ),
-                    ),
-                )
-            }
-        }
-    }
+    val sections = remember(state) { toolSections(state) }
+
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
@@ -262,7 +231,7 @@ fun ToolsScreen(
                 start = AppSpacing.ScreenHorizontal,
                 end = AppSpacing.ScreenHorizontal,
                 top = AppSpacing.PageTop,
-                bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current,
+                bottom = AppSpacing.PageBottom + LocalBottomBarOverlayPadding.current + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionGap),
         ) {
@@ -278,6 +247,7 @@ fun ToolsScreen(
                         GlasmioCardTitle(title = section.title)
                         PrecisionSurface(
                             shape = MaterialTheme.shapes.large,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Column(
@@ -296,12 +266,7 @@ fun ToolsScreen(
                                                 entry = entry,
                                                 onClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    val destination = entry.destination
-                                                    if (entry.enabled && destination != null) {
-                                                        onOpenDestination(destination)
-                                                    } else {
-                                                        AppCenterHudBus.show("公交查询正在准备中，敬请期待")
-                                                    }
+                                                    onOpenDestination(entry.destination)
                                                 },
                                                 modifier = Modifier.weight(1f),
                                             )
@@ -339,6 +304,7 @@ private fun ToolGridItem(
     val interaction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .hyperSpringPress(interaction)
             .clip(RoundedCornerShape(AppRadii.Badge))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -347,11 +313,7 @@ private fun ToolGridItem(
         verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         Box(contentAlignment = Alignment.TopEnd) {
-            val (startColor, endColor) = if (entry.enabled) {
-                entry.gradient
-            } else {
-                Ios3dGradients.Slate
-            }
+            val (startColor, endColor) = entry.gradient
             Ios3dIconTile(
                 systemName = entry.symbolName,
                 startColor = startColor,
@@ -364,43 +326,33 @@ private fun ToolGridItem(
             if (!entry.badge.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(AppRadii.Pill),
-                    color = if (entry.enabled) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    contentColor = if (entry.enabled) {
-                        MaterialTheme.colorScheme.onPrimary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
                     modifier = Modifier.offset(x = 5.dp, y = (-5).dp),
                 ) {
                     Text(
                         text = entry.badge,
-                        fontSize = if (entry.enabled) 10.sp else 9.sp,
-                        lineHeight = if (entry.enabled) 12.sp else 11.sp,
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.labelSmall.tabular(),
                         modifier = Modifier.padding(
-                            horizontal = if (entry.enabled) 5.dp else 4.dp,
+                            horizontal = 5.dp,
                             vertical = 1.dp,
                         ),
                     )
                 }
             }
         }
+        val balancedExamLabel = entry.destination == AppDestination.Countdown
         Text(
-            text = entry.title,
+            text = if (balancedExamLabel) "考试与\n倒计时" else entry.title,
+            modifier = if (balancedExamLabel) Modifier.clearAndSetSemantics { text = AnnotatedString(entry.title) } else Modifier,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
-            color = if (entry.enabled) {
-                MaterialTheme.colorScheme.onSurface
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
-            },
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

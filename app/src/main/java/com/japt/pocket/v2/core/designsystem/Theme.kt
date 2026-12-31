@@ -380,7 +380,8 @@ fun JaptPocketTheme(
         GlassAppearance(
             liquidGlassEnabled = !reduceTransparency,
             reduceTransparency = reduceTransparency,
-            glassDiffusion = if (glassMaterialMode == GlassMaterialMode.CLEAR) 0.10f else 0.50f,
+            // 提升磨砂扩散度，避免滚动列表图标/文字穿透底部浮栏影响标签辨识；开启降低透明度时回退实底。
+            glassDiffusion = if (glassMaterialMode == GlassMaterialMode.CLEAR) 0.28f else 0.72f,
         )
     }
     val glasmioShapes = remember {

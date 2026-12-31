@@ -43,6 +43,25 @@ class BusQueryViewModelTest {
     }
 
     @Test
+    fun freshDefaultUsesRealFuzhouIdAndOnlyFuzhouCampusAnchor() = runTest(dispatcher) {
+        val fake = FakeBusDataSource()
+        val vm = BusQueryViewModel(SavedStateHandle(), fake)
+        advanceUntilIdle()
+        assertEquals("047", vm.state.value.city?.id)
+        assertEquals(listOf("047"), fake.loadedCityIds)
+        vm.loadNearbyDefault()
+        advanceUntilIdle()
+        assertEquals(listOf(NearbyRequest("047",
+            com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LAT,
+            com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LNG)), fake.nearbyRequests)
+        vm.selectCity(BusCity("258", "吉安"))
+        advanceUntilIdle()
+        vm.loadNearbyDefault()
+        advanceUntilIdle()
+        assertEquals(1, fake.nearbyRequests.size)
+    }
+
+    @Test
     fun switchingCityCancelsOldLinesAndLateStopsCannotReplaceSelectedLine() = runTest(dispatcher) {
         val fake = FakeBusDataSource()
         val oldGate = CompletableDeferred<List<BusStop>>()
@@ -68,9 +87,9 @@ class BusQueryViewModelTest {
     }
 
     @Test
-    fun queryLoadsOfficialStationsAndLinesThenOpensStationLines() = runTest(dispatcher) {
+    fun queryLoadsProviderStationsAndLinesThenOpensStationLines() = runTest(dispatcher) {
         val fake = FakeBusDataSource()
-        val vm = BusQueryViewModel(SavedStateHandle(), fake)
+        val vm = BusQueryViewModel(SavedStateHandle(mapOf("bus_city_id" to "258")), fake)
         advanceUntilIdle()
 
         vm.setQuery("人民广场")
@@ -130,7 +149,7 @@ class BusQueryViewModelTest {
     }
 
     @Test
-    fun defaultNearbyOnlyUsesCampusAnchorForJian() = runTest(dispatcher) {
+    fun defaultNearbyOnlyUsesCampusAnchorForFuzhou() = runTest(dispatcher) {
         val fake = FakeBusDataSource()
         val vm = BusQueryViewModel(SavedStateHandle(mapOf("bus_city_id" to "027")), fake)
         advanceUntilIdle()
@@ -139,11 +158,20 @@ class BusQueryViewModelTest {
         advanceUntilIdle()
         assertTrue(fake.nearbyRequests.isEmpty())
 
-        vm.selectCity(BusCity("258", "吉安"))
+        vm.selectCity(BusCity("047", "福州"))
         advanceUntilIdle()
         vm.loadNearbyDefault()
         advanceUntilIdle()
-        assertEquals(listOf(NearbyRequest("258", 27.115986, 114.979466)), fake.nearbyRequests)
+        assertEquals(
+            listOf(
+                NearbyRequest(
+                    "047",
+                    com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LAT,
+                    com.japt.pocket.v2.core.config.SchoolConfig.DEFAULT_CAMPUS_LNG,
+                )
+            ),
+            fake.nearbyRequests,
+        )
     }
 
     @Test
@@ -202,10 +230,11 @@ private class FakeBusDataSource : BusQueryGateway {
         val searchedQueries = mutableListOf<Pair<String, String>>()
         val loadedStationIds = mutableListOf<Pair<String, String>>()
         val nearbyRequests = mutableListOf<NearbyRequest>()
-        override suspend fun loadCities() = listOf(BusCity("258", "吉安"), BusCity("027", "北京"))
+        override suspend fun loadCities() = listOf(BusCity("258", "吉安"), BusCity("027", "北京"), BusCity("047", "福州"))
         override suspend fun loadLines(cityId: String): List<BusLine> {
             loadedCityIds += cityId
-            return listOf(BusLine("$cityId-line", "${if (cityId == "027") "北京" else "吉安"}1路", "起点", "终点"))
+            val name = when (cityId) { "027" -> "北京"; "047" -> "福州"; else -> "吉安" }
+            return listOf(BusLine("$cityId-line", "${name}1路", "起点", "终点"))
         }
         override suspend fun loadStops(cityId: String, lineId: String) = onStops(lineId)
         override suspend fun searchPlaces(cityId: String, query: String): BusPlaceSearch {

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug only: exact teaching host may use HTTP after explicit user consent; all other destinations require HTTPS. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">jw.fzfu.edu.cn</domain>
+    </domain-config>
+</network-security-config>

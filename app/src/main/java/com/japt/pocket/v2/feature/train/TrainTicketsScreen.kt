@@ -274,15 +274,17 @@ fun TrainTicketsScreen(
         val todayStartUtc = remember(state.today) {
             state.today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         }
+        val lastDate = TrafficTime.lastNormalPresaleDate(state.today)
+        val lastStartUtc = lastDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = state.date.coerceAtLeast(state.today)
+            initialSelectedDateMillis = state.date.coerceIn(state.today, lastDate)
                 .atStartOfDay(ZoneOffset.UTC)
                 .toInstant()
                 .toEpochMilli(),
-            selectableDates = remember(todayStartUtc) {
+            selectableDates = remember(todayStartUtc, lastStartUtc) {
                 object : SelectableDates {
                     override fun isSelectableDate(utcTimeMillis: Long): Boolean =
-                        utcTimeMillis >= todayStartUtc
+                        utcTimeMillis in todayStartUtc..lastStartUtc
                 }
             },
         )
@@ -570,11 +572,11 @@ private fun QueryTipsCard() {
             }
         }
         Spacer(Modifier.height(14.dp))
-        TipLine("车站支持站名、全拼、简拼搜索，例如“吉安”“jian”“jax”。")
+        TipLine("车站支持站名、全拼、简拼搜索，例如“福州”“fuzhou”“fz”。")
         Spacer(Modifier.height(8.dp))
         TipLine("车次卡会显示出发到达时刻、历时、车型及各个席别余票。")
         Spacer(Modifier.height(8.dp))
-        TipLine("本页只查询余票；选票、下单和支付请前往铁路12306官方渠道。")
+        TipLine("正常预售期为15天（含今天）；临时安排、购票与支付以铁路12306为准。")
     }
 }
 
@@ -848,7 +850,7 @@ private fun StationPickerSheet(
     val filtered = remember(trimmedQuery, stations) {
         if (trimmedQuery.isBlank()) emptyList() else TrainTicketFormatting.filterStations(stations, trimmedQuery).take(120)
     }
-    val commonNames = remember { listOf("北京", "上海", "广州", "深圳", "杭州", "南京", "武汉", "长沙", "南昌", "吉安", "赣州", "九江") }
+    val commonNames = remember { listOf("福州", "福州南", "长乐", "厦门", "泉州", "北京", "上海", "广州", "深圳", "杭州", "南京", "武汉") }
     val commonStations = remember(stations) {
         val byName = stations.associateBy { it.name }
         commonNames.mapNotNull { byName[it] }
@@ -884,7 +886,7 @@ private fun StationPickerSheet(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text("输入站名或拼音，如 吉安 / jax") },
+                placeholder = { Text("输入站名或拼音，如 福州 / fz") },
                 leadingIcon = {
                     MorphIcon(AppIcons.Search, contentDescription = null, size = 20.dp)
                 },
@@ -1007,7 +1009,7 @@ private fun StationPickerSheet(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "试试完整站名、全拼或简拼，例如 吉安 / jian / jax。",
+                            text = "试试完整站名、全拼或简拼，例如 福州 / fuzhou / fz。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

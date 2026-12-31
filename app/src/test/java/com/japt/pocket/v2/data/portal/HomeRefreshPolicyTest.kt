@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.portal
 
+import com.japt.pocket.v2.core.error.SyncFailureCategory
 import com.japt.pocket.v2.feature.home.CasSessionChange
 import com.japt.pocket.v2.feature.home.HomeRefreshPolicy
 import com.japt.pocket.v2.feature.home.HomeRefreshStatus
@@ -73,6 +74,32 @@ class HomeRefreshPolicyTest {
         assertNull(outcome.globalError)
         assertFalse(outcome.requiresCasLogin)
         assertTrue(outcome.canHeal)
+    }
+
+    @Test
+    fun typedSchemaFailureDoesNotBecomeNetworkOrTriggerAutomaticRetry() {
+        val report = partialReport().copy(
+            failures = listOf("library"),
+            failureCategories = mapOf("library" to SyncFailureCategory.API_CHANGED),
+        )
+        val outcome = HomeRefreshPolicy.outcomeForReport(report, hasAnyVisibleData = true, silent = false)
+        assertEquals(SyncFailureCategory.API_CHANGED, outcome.failureCategory)
+        assertFalse(outcome.requiresCasLogin)
+        assertFalse(outcome.canHeal)
+        assertTrue(outcome.stale)
+    }
+
+    @Test
+    fun typedNetworkFailureAllowsOneHealingRetryButNotAnotherSilentRetry() {
+        val report = partialReport().copy(
+            failures = listOf("week"),
+            failureCategories = mapOf("week" to SyncFailureCategory.NETWORK),
+        )
+        val first = HomeRefreshPolicy.outcomeForReport(report, hasAnyVisibleData = true, silent = false)
+        val retry = HomeRefreshPolicy.outcomeForReport(report, hasAnyVisibleData = true, silent = true)
+        assertEquals(SyncFailureCategory.NETWORK, first.failureCategory)
+        assertTrue(first.canHeal)
+        assertFalse(retry.canHeal)
     }
 
     @Test

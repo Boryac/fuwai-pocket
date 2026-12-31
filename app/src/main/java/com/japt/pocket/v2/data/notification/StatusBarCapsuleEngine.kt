@@ -79,7 +79,7 @@ object StatusBarCapsuleProtocol {
     /** 胶囊槽位宽度极其克制：去掉换行并压缩至短文案，避免状态栏截断。 */
     fun compactCapsuleText(raw: String, maxChars: Int = 8): String {
         val clean = raw.replace(Regex("\\s+"), " ").trim()
-        if (clean.isEmpty()) return "吉通"
+        if (clean.isEmpty()) return "福外口袋"
         if (clean.length <= maxChars) return clean
         return clean.take(maxChars)
     }

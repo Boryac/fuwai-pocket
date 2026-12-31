@@ -18,7 +18,7 @@ enum class HomeSection(
     QUICK_ROW("quick_row", "快捷入口", "可展开为两排的自定义快捷方式", AppIcons.GridOutlined),
     CLASS_FOCUS("class_focus", "课程焦点卡", "正在上课、空课表等状态提示", AppIcons.Schedule),
     COUNTDOWN_STRIP("countdown_strip", "倒计时提醒", "临近考试与截止日期的提醒条", AppIcons.Timer),
-    METRICS_STRIP("metrics_strip", "校园概览", "余额、借阅与今日课程统计", AppIcons.TrendingUp),
+    METRICS_STRIP("metrics_strip", "校园概览", "有数据时显示校园卡余额和在借图书", AppIcons.TrendingUp),
     OVERVIEW_STALE_BANNER("overview_stale_banner", "数据提示条", "部分校园数据未更新时的提醒", AppIcons.Info),
     ELECTRICITY_STRIP("electricity_strip", "宿舍电量", "低电量友好的用电提醒条", AppIcons.Bolt),
     TODAY_TIMELINE("today_timeline", "今日时间轴", "今天全部课程的简洁时间轴", AppIcons.EventNote),

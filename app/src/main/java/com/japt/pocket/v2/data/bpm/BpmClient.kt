@@ -1285,7 +1285,7 @@ class BpmClient @Inject constructor(
 
     companion object {
         const val KEY_LEAVE_FORM = "bpm_leave_form_v2"
-        private const val BPM_HOST = "swzx.japt.com.cn"
+        private val BPM_HOST: String get() = SchoolConfig.SWZX_HOST
         private const val GATEWAY_APP_ID = "ly-bpm"
         private const val SYS_APP_ID = "bpm"
         private const val ACCEPT_XHR = "application/json, text/plain, */*"

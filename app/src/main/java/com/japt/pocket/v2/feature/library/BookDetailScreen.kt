@@ -29,6 +29,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import android.widget.Toast
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -307,6 +310,8 @@ fun BookDetailScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val borrowState by viewModel.borrowState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
 
     LaunchedEffect(recno) { viewModel.load(recno) }
 
@@ -407,18 +412,24 @@ fun BookDetailScreen(
                                 Text("借阅服务", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    if (d.availableCount > 0) "在馆可预借或借书易" else "已外借可提交预约",
+                                    "预约须在学校图书馆办理",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Button(
-                                onClick = { viewModel.openBorrow(recno) },
+                                onClick = {
+                                    try {
+                                        uriHandler.openUri(d.webUrl)
+                                    } catch (_: IllegalArgumentException) {
+                                        Toast.makeText(context, "无法打开图书馆官网", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                             ) {
                                 MorphIcon(AppIcons.EventNote, contentDescription = null)
                                 Spacer(Modifier.width(6.dp))
-                                Text("预约 / 借书", maxLines = 1, softWrap = false)
+                                Text("打开官网")
                             }
                         }
                     }

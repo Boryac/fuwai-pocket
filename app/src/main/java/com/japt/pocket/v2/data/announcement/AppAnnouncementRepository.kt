@@ -87,6 +87,7 @@ class AppAnnouncementRepository @Inject constructor(
     }
 
     suspend fun refresh(force: Boolean = false) {
+        if (!com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) return
         withContext(Dispatchers.IO) {
             ensureCacheLoaded()
             val now = System.currentTimeMillis()
@@ -112,6 +113,7 @@ class AppAnnouncementRepository @Inject constructor(
     }
 
     fun markPopupAcknowledged(announcement: AppAnnouncement) {
+        if (!com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) return
         ensureCacheLoaded()
         val updated = (_acknowledgedKeys.value + announcement.versionKey)
             .toList()

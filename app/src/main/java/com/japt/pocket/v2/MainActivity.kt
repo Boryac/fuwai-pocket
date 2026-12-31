@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.designsystem.JaptPocketTheme
 import com.japt.pocket.v2.core.designsystem.DarkMode
 import com.japt.pocket.v2.core.navigation.NotificationRoute
@@ -72,7 +73,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         captureDeepLinkRoute(intent)
         ensureNotificationChannelsAsync()
-        requestNotificationPermissionOnceAsync()
         prewarmCampusCodeSessionAsync()
 
         val initialUiPrefs = uiPrefsStore.readStartupPrefsSync()
@@ -84,14 +84,17 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(
                 prefs.syncRefreshStrategy,
                 prefs.backgroundSyncEnabled,
+                prefs.parcelModuleEnabled,
+                prefs.campusCardModuleEnabled,
                 notifPrefs,
             ) {
                 delay(600L)
                 withContext(Dispatchers.IO) {
                     NotificationPolicyMirror.sync(this@MainActivity, notifPrefs)
-                    val anyPollEnabled = notifPrefs.campusAlertEnabled ||
-                        notifPrefs.approvalEnabled ||
-                        notifPrefs.parcelEnabled
+                    val anyPollEnabled =
+                        (SchoolConfig.wanxiaoElecConfigured && prefs.campusCardModuleEnabled && notifPrefs.campusAlertEnabled) ||
+                            (SchoolConfig.PORTAL_BASE.isNotBlank() && notifPrefs.approvalEnabled) ||
+                            (prefs.parcelModuleEnabled && notifPrefs.parcelEnabled)
                     backgroundPollPort.get().syncSchedule(
                         strategy = prefs.syncRefreshStrategy,
                         backgroundSyncEnabled = prefs.backgroundSyncEnabled,
@@ -143,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     navBarStyle = prefs.navBarStyle,
                     pendingNotificationRoute = targetRoute,
                     onConsumeNotificationRoute = { pendingNotificationRoute.value = null },
+                    onDisclaimerAccepted = { requestNotificationPermissionOnceAsync() },
                 )
             }
         }
@@ -160,11 +164,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
         lifecycleScope.launch {
-            // 不抢首帧，也不再为读一个布尔值而同步加载整份小组件快照 XML。
-            delay(NOTIFICATION_PROMPT_DELAY_MS)
             val shouldAsk = withContext(Dispatchers.IO) {
                 val prefs = getSharedPreferences(NOTIFICATION_STATE_PREFS, MODE_PRIVATE)
-                // 兼容旧版：标记原先混在小组件快照 XML 中，迁移时只读一次（IO），避免升级后重复弹窗。
                 val askedBefore = prefs.getBoolean(KEY_NOTIFICATION_PROMPTED, false) ||
                     getSharedPreferences(LEGACY_WIDGET_PREFS, MODE_PRIVATE)
                         .getBoolean(KEY_NOTIFICATION_PROMPTED, false)
@@ -194,6 +195,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun prewarmCampusCodeSessionAsync() {
+        if (com.japt.pocket.v2.core.config.SchoolConfig.WANXIAO_SCHOOL_CODE.isBlank()) return
         lifecycleScope.launch(Dispatchers.IO) {
             delay(CAMPUS_CODE_PREWARM_DELAY_MS)
             campusCodeRepository.get().prewarmSessionIfConnected()

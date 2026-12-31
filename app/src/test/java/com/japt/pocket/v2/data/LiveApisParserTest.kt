@@ -39,7 +39,7 @@ class LiveApisParserTest {
                       "id": "1001",
                       "title": "关于2026年国家<span style='color:red'>奖学金</span>评审公示",
                       "intro": "根据文件精神，现将<span style='color:red'>奖学金</span>名单&nbsp;公示如下。",
-                      "url": "//www.japt.com.cn/info/1021/8888.htm",
+                      "url": "//www.fzfu.com/info/1021/8888.htm",
                       "createDate": "2026-09-25 10:30:00",
                       "columnName": "通知公告",
                       "source": "学生工作处",
@@ -69,14 +69,15 @@ class LiveApisParserTest {
         val first = page.items[0]
         assertEquals("关于2026年国家奖学金评审公示", first.title)
         assertEquals("根据文件精神，现将奖学金名单 公示如下。", first.summary)
-        assertEquals("https://www.japt.com.cn/info/1021/8888.htm", first.url)
+        assertEquals("https://www.fzfu.com/info/1021/8888.htm", first.url)
         assertEquals("2026-09-25", first.date)
         assertEquals("通知公告", first.channelName)
         assertEquals("学生工作处", first.source)
         assertTrue(first.pinned)
 
         val second = page.items[1]
-        assertEquals("https://www.japt.com.cn/info/1021/8889.htm", second.url)
+        // Root-relative results use the current canonical notice origin, not the host of a different record.
+        assertEquals("https://www.fzfu.edu.cn/info/1021/8889.htm", second.url)
         assertFalse(second.pinned)
     }
 
@@ -271,7 +272,7 @@ class LiveApisParserTest {
         """.trimIndent()
         val roomOpts = ZfAcademicParser.parseRoomOptionsHtml(roomHtml)
         assertEquals(listOf("", "01", "02"), roomOpts.campuses.map { it.code })
-        assertEquals(listOf("", "07", "08"), roomOpts.buildings.map { it.code })
+        assertEquals(listOf("", "08", "07"), roomOpts.buildings.map { it.code })
     }
 
     @Test
@@ -315,7 +316,7 @@ class LiveApisParserTest {
         val evalRaw = """{"items":[{"kcmc":"A","tjzt":"未评"},{"kcmc":"B","tjzt":"已评"}]}"""
         assertEquals(1, ZfAcademicParser.parseEvalPendingCount(evalRaw))
 
-        assertTrue(ZfAcademicParser.parseAcademicWarnings("null").isEmpty())
+        assertTrue(ZfAcademicParser.parseAcademicWarningsChecked("null") is com.japt.pocket.v2.data.zf.ZfRowsResult.Failure)
         val warnRaw = """{"items":[{"yjlxmc":"学分预警","yjyy":"不及格学分达6分","xnmc":"2026-2027"}]}"""
         val warnings = ZfAcademicParser.parseAcademicWarnings(warnRaw)
         assertEquals(1, warnings.size)

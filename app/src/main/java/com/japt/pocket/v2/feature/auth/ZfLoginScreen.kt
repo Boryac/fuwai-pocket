@@ -37,7 +37,6 @@ import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,7 +53,6 @@ import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -81,7 +79,6 @@ import javax.inject.Inject
 
 data class ZfLoginUiState(
     val submitting: Boolean = false,
-    val ssoSubmitting: Boolean = false,
     val loadingCaptcha: Boolean = false,
     val captchaBytes: ByteArray? = null,
     val error: String? = null,
@@ -97,14 +94,26 @@ class ZfLoginViewModel @Inject constructor(
     val state: StateFlow<ZfLoginUiState> = _state.asStateFlow()
 
     val accountHint: String = authSession.prefilledAccount(com.japt.pocket.v2.domain.auth.AuthKind.ZF)
-    val savedPasswordHint: String = authSession.prefilledPassword(com.japt.pocket.v2.domain.auth.AuthKind.ZF)
-    val casAlreadyConnected: Boolean = authSession.accountInfo.value.casConnected
+    val initialPassword = authSession.prefilledPassword(com.japt.pocket.v2.domain.auth.AuthKind.ZF)
+    val accountInfo = authSession.accountInfo
+    var rememberPassword by mutableStateOf(authSession.remembersZfPassword())
+    var autoLogin by mutableStateOf(authSession.autoLoginZfEnabled())
+    var persistDebugHttpCookie by mutableStateOf(false)
+    var compatibility by mutableStateOf(false)
+        private set
+
+    fun enableCompatibility() { compatibility = com.japt.pocket.v2.BuildConfig.DEBUG }
+
+    fun revokeSavedZfHttpSession() {
+        persistDebugHttpCookie = false
+        authSession.revokeSavedZfHttpSession()
+    }
 
     fun refreshCaptcha() {
         if (_state.value.loadingCaptcha) return
         viewModelScope.launch {
             _state.update { it.copy(loadingCaptcha = true) }
-            val bytes = runCatching { authSession.fetchZfCaptcha() }.getOrNull()
+            val bytes = runCatching { authSession.fetchZfCaptcha(compatibility) }.getOrNull()
             _state.update {
                 it.copy(
                     loadingCaptcha = false,
@@ -114,31 +123,16 @@ class ZfLoginViewModel @Inject constructor(
         }
     }
 
-    /** 统一认证已连接时，用 CAS 票据免密换教务会话（不需要教务本地密码/验证码）。 */
-    fun loginWithCas() {
-        if (_state.value.submitting || _state.value.ssoSubmitting) return
-        viewModelScope.launch {
-            _state.update { it.copy(ssoSubmitting = true, error = null) }
-            when (val outcome = authSession.loginZfWithCas()) {
-                ZfLoginOutcome.Success -> _state.update { it.copy(ssoSubmitting = false, done = true) }
-                is ZfLoginOutcome.BadCredentials -> _state.update {
-                    it.copy(ssoSubmitting = false, error = outcome.message)
-                }
-                is ZfLoginOutcome.CaptchaRequired -> _state.update {
-                    it.copy(ssoSubmitting = false, error = outcome.message)
-                }
-                is ZfLoginOutcome.Error -> _state.update {
-                    it.copy(ssoSubmitting = false, error = outcome.message)
-                }
-            }
-        }
-    }
-
     fun submitNative(account: String, password: String, captchaCode: String) {
-        if (_state.value.submitting || _state.value.ssoSubmitting) return
+        if (_state.value.submitting) return
         viewModelScope.launch {
             _state.update { it.copy(submitting = true, error = null) }
-            when (val outcome = authSession.loginZfNative(account, password, captchaCode.takeIf { it.isNotBlank() })) {
+            when (val outcome = authSession.loginZfNative(
+                account, password, captchaCode.takeIf { it.isNotBlank() },
+                rememberCredentials = rememberPassword && !compatibility,
+                compatibility = compatibility, autoLogin = autoLogin && !compatibility,
+                persistDebugHttpCookie = compatibility && persistDebugHttpCookie,
+            )) {
                 ZfLoginOutcome.Success -> _state.update { it.copy(submitting = false, done = true) }
                 is ZfLoginOutcome.BadCredentials -> _state.update {
                     it.copy(submitting = false, error = outcome.message)
@@ -163,15 +157,14 @@ class ZfLoginViewModel @Inject constructor(
 fun ZfLoginScreen(
     onDone: () -> Unit,
     onBack: () -> Unit,
-    onOpenUnifiedLogin: (() -> Unit)? = null,
     viewModel: ZfLoginViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val accountInfo by viewModel.accountInfo.collectAsStateWithLifecycle()
     var account by rememberSaveable { mutableStateOf(viewModel.accountHint) }
-    var password by remember { mutableStateOf(viewModel.savedPasswordHint) }
+    var password by remember { mutableStateOf(viewModel.initialPassword) }
     var captchaCode by rememberSaveable { mutableStateOf("") }
     var showPassword by rememberSaveable { mutableStateOf(false) }
-    val uriHandler = LocalUriHandler.current
 
     val inputIssue = remember(account, password) {
         LoginInput.inspect(account) ?: LoginInput.inspect(password)
@@ -184,9 +177,12 @@ fun ZfLoginScreen(
         captchaCode = ""
     }
 
+    val zfHttpsAvailable = remember {
+        SchoolConfig.ZF_ORIGIN.startsWith("https://", ignoreCase = true)
+    }
     val needsCaptcha = state.captchaBytes != null
-    val canSubmit = !state.submitting &&
-        !state.ssoSubmitting &&
+    val canSubmit = (zfHttpsAvailable || viewModel.compatibility) &&
+        !state.submitting &&
         account.isNotBlank() &&
         password.isNotBlank() &&
         inputIssue == null &&
@@ -196,7 +192,7 @@ fun ZfLoginScreen(
         containerColor = appScaffoldContainerColor(),
         topBar = {
             TopAppBar(
-                title = { Text("登录教务系统") },
+                title = { Text("正方教务登录") },
                 navigationIcon = {
                     AppleGlassBackButton(onBack)
                 },
@@ -212,80 +208,42 @@ fun ZfLoginScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(AppRadii.Control),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            MorphIcon(AppIcons.School, contentDescription = null, size = 18.dp, active = true)
-                        }
-                    }
-                    Text("教务系统登录", style = MaterialTheme.typography.titleSmall)
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "登录后可同步课表、成绩、空教室和选课信息。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (viewModel.casAlreadyConnected) {
-                    Spacer(Modifier.height(10.dp))
-                    Button(
-                        onClick = viewModel::loginWithCas,
-                        enabled = !state.submitting && !state.ssoSubmitting,
-                        shape = CorporateButtonShape,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        if (state.ssoSubmitting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("正在连接教务…")
-                        } else {
-                            Text("免密进入教务")
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "无需输入教务密码，由统一认证票据换取教务会话；过期后自动续签。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else if (onOpenUnifiedLogin != null) {
-                    Spacer(Modifier.height(4.dp))
-                    TextButton(onClick = onOpenUnifiedLogin) {
-                        Text("先登录统一认证")
-                    }
-                    Text(
-                        "推荐先登录统一认证，可免密连接教务，无需另输教务密码。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            if (accountInfo.hasRememberedZfHttpSession) {
+                HyperSecondaryButton(onClick = viewModel::revokeSavedZfHttpSession, modifier = Modifier.fillMaxWidth()) {
+                    Text("清除已保存的教务会话")
                 }
             }
-
-            BentoCard(modifier = Modifier.fillMaxWidth()) {
-                Text("教务本地密码直登（备用）", style = MaterialTheme.typography.titleSmall)
+            if (!zfHttpsAvailable && !viewModel.compatibility) {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("学号密码登录", style = MaterialTheme.typography.titleSmall)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "学校正方页面仅提供 HTTP。密码按网页规则加密，但公钥、学号、会话和教务数据仍可能被截获或篡改。仅在可信网络使用。仅调试版可手动启用；不会保存密码或在后台自动登录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (com.japt.pocket.v2.BuildConfig.DEBUG) {
+                        HyperSecondaryButton(onClick = viewModel::enableCompatibility, modifier = Modifier.fillMaxWidth()) {
+                            Text("了解风险，本次使用 HTTP 登录")
+                        }
+                    }
+                }
+            } else BentoCard(modifier = Modifier.fillMaxWidth()) {
+                Text("学号密码登录", style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "仅在未连接统一认证或明确知道教务本地密码时使用；统一认证密码不能用于这里。",
+                    if (viewModel.compatibility) "默认仅保留本次会话。你可以另行选择是否加密保存 Cookie。"
+                    else "使用正方网页的学号和教务密码。会话加密保存在本机。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(12.dp))
                 HyperTextField(
                     value = account,
-                    onValueChange = { account = it },
+                    onValueChange = {
+                        if (it != account && password == viewModel.initialPassword) password = ""
+                        account = it
+                    },
                     label = { Text("教务学号") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
@@ -352,6 +310,60 @@ fun ZfLoginScreen(
                     }
                 }
 
+                if (viewModel.compatibility) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = viewModel.persistDebugHttpCookie,
+                            enabled = !state.submitting,
+                            onCheckedChange = { viewModel.persistDebugHttpCookie = it },
+                        )
+                        Text("加密保留本次教务会话", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text(
+                        "仅保留 Cookie，最长 24 小时或学校会话到期。HTTP 仍可能被截获；不保存密码。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (!viewModel.compatibility) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(
+                            checked = accountInfo.autoReloginEnabled && viewModel.rememberPassword,
+                            enabled = accountInfo.autoReloginEnabled && !state.submitting,
+                            onCheckedChange = {
+                                viewModel.rememberPassword = it
+                                if (!it) viewModel.autoLogin = false
+                            },
+                        )
+                        Text("记住密码", style = MaterialTheme.typography.bodyMedium)
+                        Spacer(Modifier.width(12.dp))
+                        androidx.compose.material3.Checkbox(
+                            checked = accountInfo.autoReloginEnabled && viewModel.autoLogin,
+                            enabled = accountInfo.autoReloginEnabled && !state.submitting,
+                            onCheckedChange = {
+                                viewModel.autoLogin = it
+                                if (it) viewModel.rememberPassword = true
+                            },
+                        )
+                        Text("自动登录", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (!accountInfo.autoReloginEnabled) {
+                        Text(
+                            "凭据保活已在隐私设置中关闭。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else if (viewModel.rememberPassword) {
+                        Text(
+                            if (viewModel.autoLogin) "密码加密保存在本机。HTTPS 会话过期时可自动重登，验证码需手动输入。"
+                            else "密码加密保存在本机，仅在登录时填入。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
                 if (inputIssue != null) {
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -386,16 +398,10 @@ fun ZfLoginScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("正在登录…")
                     } else {
-                        Text("登录教务")
+                        Text("登录正方教务")
                     }
                 }
                 Spacer(Modifier.height(4.dp))
-                TextButton(
-                    onClick = { runCatching { uriHandler.openUri(SchoolConfig.ZF_PASSWORD_RETAKE_URL) } },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("忘记教务密码？去教务自助找回")
-                }
             }
 
             if (!state.error.isNullOrBlank()) {

@@ -30,7 +30,13 @@ data class LibLoansSnapshot(
     val loans: List<LibLoan>,
     // 旧缓存缺省 -1：账号归属未知，在拿到当前账号的新快照前不展示。
     val casVersion: Long = -1L,
-)
+    val ownerFingerprint: String = "",
+    val borrowedCount: Int = loans.size,
+    val detailsAvailable: Boolean = true,
+) {
+    internal fun belongsTo(owner: String, epoch: Long): Boolean =
+        owner.isNotBlank() && ownerFingerprint == owner && casVersion == epoch
+}
 
 @Serializable
 data class LibSearchHit(

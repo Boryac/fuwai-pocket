@@ -65,6 +65,49 @@ class TokenStore private constructor(
         get() = prefs.getString(KEY_CAS_SECRET, null)
         set(value) = putOrRemove(KEY_CAS_SECRET, value)
 
+    /** Keep account hint and separately consented debug lease; discard unsupported legacy transport state. */
+    internal fun sanitizeZfTransportStartup(secureSupported: Boolean, debugCookieSupported: Boolean) = synchronized(secretLock) {
+        val editor = prefs.edit()
+        if (prefs.getBoolean("zf_http_consent", false) || !secureSupported) {
+            editor
+                .remove("zf_http_consent")
+                .remove("zf_manual_only")
+                .remove(KEY_ZF_LOGGED_IN)
+                .remove(KEY_ZF_LOGIN_AT)
+                .remove(KEY_ZF_SECRET)
+                .remove(KEY_ZF_COOKIES)
+        }
+        if (!debugCookieSupported) editor.remove(KEY_ZF_HTTP_SESSION_V1)
+        editor.apply()
+    }
+
+    internal fun readZfHttpSession(): ZfHttpSessionRecord? = synchronized(secretLock) {
+        prefs.getString(KEY_ZF_HTTP_SESSION_V1, null)?.let {
+            runCatching { kotlinx.serialization.json.Json.decodeFromString(ZfHttpSessionRecord.serializer(), it) }.getOrNull()
+        }
+    }
+
+    internal fun saveZfHttpSession(record: ZfHttpSessionRecord) = synchronized(secretLock) {
+        putOrRemove(KEY_ZF_HTTP_SESSION_V1, kotlinx.serialization.json.Json.encodeToString(ZfHttpSessionRecord.serializer(), record))
+    }
+
+    internal fun updateZfHttpCookies(loginId: String, cookies: String?) = synchronized(secretLock) {
+        val current = readZfHttpSession()?.takeIf { it.loginId == loginId } ?: return@synchronized
+        if (cookies.isNullOrBlank() || !current.acceptsUpdate(zfAccountHint, System.currentTimeMillis())) {
+            clearZfHttpSession()
+        } else {
+            saveZfHttpSession(current.copy(cookies = cookies))
+        }
+    }
+
+    internal fun clearZfHttpSession() = synchronized(secretLock) {
+        prefs.edit().remove(KEY_ZF_HTTP_SESSION_V1).apply()
+    }
+
+    var zfManualOnly: Boolean
+        get() = prefs.getBoolean("zf_manual_only", true)
+        set(value) = prefs.edit().putBoolean("zf_manual_only", value).apply()
+
     var zfLoggedIn: Boolean
         get() = prefs.getBoolean(KEY_ZF_LOGGED_IN, false)
         set(value) = prefs.edit().putBoolean(KEY_ZF_LOGGED_IN, value).apply()
@@ -167,7 +210,7 @@ class TokenStore private constructor(
             .apply()
     }
 
-    fun clearCas() {
+    fun clearCas() = synchronized(secretLock) {
         prefs.edit()
             .remove(KEY_CAS_TGT)
             .remove(KEY_CAS_TGT_AT)
@@ -176,11 +219,15 @@ class TokenStore private constructor(
             .remove(KEY_PORTAL_COOKIES)
             .remove(KEY_LIB_COOKIES)
             .remove(KEY_BPM_COOKIES)
+            .remove("ext_$XIAOYI_SESSION_KEY")
             .apply()
     }
 
-    fun clearZf() {
+    fun clearZf() = synchronized(secretLock) {
         prefs.edit()
+            .remove(KEY_ZF_HTTP_SESSION_V1)
+            .remove("zf_http_consent")
+            .remove("zf_manual_only")
             .remove(KEY_ZF_LOGGED_IN)
             .remove(KEY_ZF_LOGIN_AT)
             .remove(KEY_ZF_ACCOUNT)
@@ -209,6 +256,7 @@ class TokenStore private constructor(
     companion object {
         /** 闪开充电访问令牌在 [getSecret]/[putSecret] 中使用的键名。 */
         const val CHARGING_TOKEN_KEY = "issks_charge_token"
+        internal const val XIAOYI_SESSION_KEY = "xiaoyi_session_v1"
 
         private const val FILE_NAME = "secure_prefs_v2"
         private const val KEY_AUTO_RELOGIN = "auto_relogin_enabled"
@@ -221,6 +269,7 @@ class TokenStore private constructor(
         private const val KEY_ZF_ACCOUNT = "zf_account_hint"
         private const val KEY_ZF_SECRET = "zf_secret_enc"
         private const val KEY_ZF_COOKIES = "zf_cookies_json"
+        private const val KEY_ZF_HTTP_SESSION_V1 = "zf_http_session_v1"
         private const val KEY_PORTAL_COOKIES = "portal_cookies_json"
         private const val KEY_LIB_COOKIES = "lib_cookies_json"
         private const val KEY_BPM_COOKIES = "bpm_cookies_json"

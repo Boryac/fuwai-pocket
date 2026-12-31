@@ -65,6 +65,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import android.widget.Toast
+import com.japt.pocket.v2.core.config.SchoolConfig
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -121,6 +124,8 @@ import javax.inject.Inject
 data class LibraryUiState(
     val casConnected: Boolean = false,
     val loans: List<LibLoan> = emptyList(),
+    val borrowedCount: Int? = null,
+    val detailsAvailable: Boolean = true,
     val loansUpdatedAt: Long = 0L,
     val loansLoading: Boolean = false,
     val loansError: String? = null,
@@ -232,6 +237,8 @@ class LibraryViewModel @Inject constructor(
         LibraryUiState(
             casConnected = connected,
             loans = visibleCache?.snapshot?.loans.orEmpty(),
+            borrowedCount = visibleCache?.snapshot?.borrowedCount,
+            detailsAvailable = visibleCache?.snapshot?.detailsAvailable ?: true,
             loansUpdatedAt = visibleCache?.updatedAtMillis ?: 0L,
             loansLoading = v.loansLoading,
             loansError = v.loansError,
@@ -499,7 +506,16 @@ class LibraryViewModel @Inject constructor(
         val token = operationToken()
         searchJob = viewModelScope.launch {
             if (!isCurrent(token)) return@launch
-            volatile.update { it.copy(searchSpec = spec, searchLoading = true, searchError = null) }
+            volatile.update {
+                it.copy(
+                    searchSpec = spec,
+                    searchLoading = true,
+                    searchError = null,
+                    searchHits = if (page == 1) emptyList() else it.searchHits,
+                    searchTotal = if (page == 1) 0 else it.searchTotal,
+                    searchHasMore = page > 1 && it.searchHasMore,
+                )
+            }
             try {
                 val res = libraryRepository.search(spec)
                 if (!isCurrent(token)) return@launch
@@ -507,12 +523,12 @@ class LibraryViewModel @Inject constructor(
                     if (!isCurrent(token) || cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
                         cur
                     } else {
-                        val merged = if (page == 1) res.hits else cur.searchHits + res.hits
+                        val merged = (cur.searchHits + res.hits).distinctBy { it.bookRecno.ifBlank { it.toString() } }
                         cur.copy(
                             searchLoading = false,
                             searchHits = merged,
                             searchTotal = res.totalCount,
-                            searchHasMore = res.hasMore,
+                            searchHasMore = res.hasMore && merged.size > cur.searchHits.size,
                         )
                     }
                 }
@@ -524,7 +540,7 @@ class LibraryViewModel @Inject constructor(
                     if (cur.searchSpec.keyword != trimmed || cur.searchSpec.field != field) {
                         cur
                     } else {
-                        cur.copy(searchLoading = false, searchError = e.toUserMessage())
+                        cur.copy(searchSpec = spec.copy(page = maxOf(1, page - 1)), searchLoading = false, searchError = e.toUserMessage())
                     }
                 }
             }
@@ -656,7 +672,7 @@ fun LibraryScreen(
     var tabIndex by rememberSaveable { mutableIntStateOf(0) }
     val reduceMotion = rememberReduceMotion()
     var query by rememberSaveable { mutableStateOf("") }
-    var searchField by remember { mutableStateOf(SearchField.ANY) }
+    var searchField by remember { mutableStateOf(SearchField.TITLE) }
 
     BackHandler(enabled = tabIndex == 1 && (query.isNotBlank() || state.searchSpec.keyword.isNotBlank())) {
         query = ""
@@ -700,14 +716,14 @@ fun LibraryScreen(
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             PrimaryTabRow(selectedTabIndex = tabIndex) {
-                listOf("我的在借", "馆藏检索", "书单(${state.savedBooks.size})", "分类").forEachIndexed { i, title ->
+                listOf("在借", "检索", "书单", "分类").forEachIndexed { i, title ->
                     Tab(
                         selected = tabIndex == i,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             tabIndex = i
                         },
-                        text = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        text = { Text(title, maxLines = 2, textAlign = androidx.compose.ui.text.style.TextAlign.Center) },
                     )
                 }
             }
@@ -728,7 +744,6 @@ fun LibraryScreen(
                         state = state,
                         onOpenLogin = onOpenLogin,
                         onRefresh = { viewModel.refreshLoans() },
-                        onRenew = viewModel::renew,
                         onDiagnose = viewModel::runDiagnose,
                         onCopied = {
                             viewModel.notify("已复制图书馆接口诊断信息")
@@ -750,8 +765,8 @@ fun LibraryScreen(
                         onSearch = { viewModel.search(query, searchField, 1) },
                         onQuickSearch = { kw ->
                             query = kw
-                            searchField = SearchField.ANY
-                            viewModel.search(kw, SearchField.ANY, 1)
+                            searchField = SearchField.TITLE
+                            viewModel.search(kw, SearchField.TITLE, 1)
                         },
                         onLoadMore = { viewModel.search(state.searchSpec.keyword, state.searchSpec.field, state.searchSpec.page + 1) },
                         onShuffleDiscover = viewModel::loadRandomBooks,
@@ -789,11 +804,11 @@ private fun LoansTab(
     state: LibraryUiState,
     onOpenLogin: (AuthKind) -> Unit,
     onRefresh: () -> Job?,
-    onRenew: (LibLoan) -> Unit,
     onDiagnose: () -> Unit,
     onCopied: () -> Unit,
 ) {
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
     HyperPullToRefreshBox(
         onRefreshJob = { if (state.casConnected) onRefresh() else null },
         enabled = state.casConnected,
@@ -804,12 +819,23 @@ private fun LoansTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            TextButton(onClick = {
+                try {
+                    uriHandler.openUri("${SchoolConfig.LIBRARY_BASE}/reader/login.php")
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(context, "无法打开图书馆官网", Toast.LENGTH_SHORT).show()
+                } catch (_: IllegalArgumentException) {
+                    Toast.makeText(context, "无法打开图书馆官网", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text("图书馆官网 · 预约与续借") }
+        }
         if (!state.casConnected) {
             item {
                 EmptyStateCard(
                     icon = AppIcons.MenuBook,
                     title = "连接统一身份认证查看在借图书",
-                    message = "馆藏检索与分类浏览可免登录直接使用；查看在借与续借需连接校园门户。",
+                    message = "馆藏检索无需登录；查看在借需连接校园门户。",
                     actionLabel = "连接统一身份认证",
                     onAction = { onOpenLogin(AuthKind.CAS) },
                 )
@@ -825,7 +851,7 @@ private fun LoansTab(
                 ) {
                     FreshnessBadge(updatedAtMillis = state.loansUpdatedAt)
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDiagnose, enabled = !state.diagnosing) {
+                    if (!state.loansError.isNullOrBlank()) TextButton(onClick = onDiagnose, enabled = !state.diagnosing) {
                         Text(if (state.diagnosing) "诊断中…" else "接口诊断")
                     }
                 }
@@ -843,29 +869,34 @@ private fun LoansTab(
             }
         }
 
+        if (!state.detailsAvailable && state.borrowedCount != null) {
+            item {
+                BentoCard(modifier = Modifier.fillMaxWidth()) {
+                    Text("当前在借 ${state.borrowedCount} 册", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (state.loans.isEmpty()) "i福外已返回在借数量，明细接口暂不可用。请通过图书馆官网核对。"
+                        else "i福外已返回最新数量。以下为上次明细，可能已变化，请通过图书馆官网核对。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
         if (state.loansLoading && state.loans.isEmpty()) {
             item { SkeletonListItems(count = 4) }
-        } else if (state.loans.isEmpty() && !state.loansLoading) {
+        } else if (state.detailsAvailable && state.loans.isEmpty() && state.loansError.isNullOrBlank() && state.loansUpdatedAt > 0L) {
             item {
                 EmptyStateCard(
                     icon = AppIcons.MenuBook,
                     title = "当前没有在借图书",
-                    message = "已自动通过 OPAC 与智慧门户双源核对；若刚借出可点击重新同步，或点下方接口诊断排查。",
+                    message = "i福外暂无在借记录。如刚借出，可重新同步。",
                     actionLabel = "重新同步",
                     onAction = { onRefresh() },
                 )
             }
-            if (state.loansUpdatedAt == 0L) {
-                item {
-                    HyperSecondaryButton(
-                        onClick = onDiagnose,
-                        enabled = !state.diagnosing,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (state.diagnosing) "诊断中…" else "排查原因（接口诊断）")
-                    }
-                }
-            }
+
         } else {
             itemsIndexed(state.loans, key = { idx, loan -> "${idx}_${loan.barcode}_${loan.title}" }) { _, loan ->
                 val days = loan.daysLeft()
@@ -878,8 +909,10 @@ private fun LoansTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(loan.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                listOf(loan.author, loan.location).filter { it.isNotBlank() }.joinToString(" · "),
+                            val metadata = listOf(loan.author, loan.location, loan.loanDateIso?.let { "借出 $it" }.orEmpty())
+                                .filter { it.isNotBlank() }.joinToString(" · ")
+                            if (metadata.isNotBlank()) Text(
+                                metadata,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -922,25 +955,7 @@ private fun LoansTab(
                             trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         )
                     }
-                    if (loan.renewUrl != null || loan.renewArg != null || loan.barcode.isNotBlank()) {
-                        val renewalKey = loan.barcode.ifBlank { loan.title }
-                        val renewalPhase = state.renewalPhases[renewalKey]
-                        Spacer(Modifier.height(10.dp))
-                        HyperSecondaryButton(
-                            onClick = { onRenew(loan) },
-                            enabled = renewalPhase == null,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                when (renewalPhase) {
-                                    LibRenewalPhase.SUBMITTING -> "续借申请中…"
-                                    LibRenewalPhase.REFRESHING -> "正在同步续借结果…"
-                                    LibRenewalPhase.AWAITING_SYNC -> "请刷新核对续借结果"
-                                    null -> "申请续借"
-                                },
-                            )
-                        }
-                    }
+
                 }
             }
         }
@@ -985,6 +1000,7 @@ private fun LoansTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchTab(
     state: LibraryUiState,
@@ -1006,6 +1022,13 @@ private fun SearchTab(
     }
     val reduceMotion = rememberReduceMotion()
     val keyboard = LocalSoftwareKeyboardController.current
+    val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    fun openOfficialSearch() {
+        runCatching { uriHandler.openUri(SchoolConfig.LIBRARY_URL) }.onFailure {
+            Toast.makeText(context, "无法打开官网，请在浏览器访问图书馆", Toast.LENGTH_SHORT).show()
+        }
+    }
     val showingDiscovery = query.isBlank() && state.searchHits.isEmpty() && !state.searchLoading
     val defaultTags = remember { listOf("Python", "高等数学", "英语", "护理", "会计", "红楼梦") }
     val quickTags = state.hotKeywords.ifEmpty { defaultTags }
@@ -1024,7 +1047,7 @@ private fun SearchTab(
                 HyperTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    label = { Text("书名 / 作者 / ISBN / 分类号") },
+                    label = { Text(field.label) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
@@ -1043,11 +1066,12 @@ private fun SearchTab(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    SearchField.entries.forEach { f ->
+                    SearchField.entries.filterNot { it == SearchField.ANY }.forEach { f ->
                         FilterChip(selected = field == f, onClick = { onFieldChange(f) }, label = { Text(f.label) })
                     }
                 }
@@ -1062,7 +1086,7 @@ private fun SearchTab(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        if (state.hotKeywords.isNotEmpty()) "全校热搜：" else "热搜：",
+                        if (state.hotKeywords.isNotEmpty()) "全校热搜：" else "试试搜索：",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1114,6 +1138,8 @@ private fun SearchTab(
                         message = state.discoverError.orEmpty(),
                         primaryLabel = "换一批试试",
                         onPrimary = onShuffleDiscover,
+                        secondaryLabel = "官网检索",
+                        onSecondary = ::openOfficialSearch,
                     )
                 }
             }
@@ -1149,7 +1175,7 @@ private fun SearchTab(
         } else {
             if (!state.searchError.isNullOrBlank()) {
                 item(key = "search_err") {
-                    ErrorStateCard(title = "检索失败", message = state.searchError.orEmpty(), primaryLabel = "重试", onPrimary = onSearch)
+                    ErrorStateCard(title = "检索失败", message = state.searchError.orEmpty(), primaryLabel = "重试", onPrimary = onSearch, secondaryLabel = "官网检索", onSecondary = ::openOfficialSearch)
                 }
             }
 
@@ -1304,6 +1330,10 @@ private fun SavedBooksTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "saved_count") {
+            Text("已收藏 ${books.size} 本", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         itemsIndexed(
             items = books,
             key = { idx, hit -> "saved_${idx}_${hit.bookRecno}_${hit.title}" },

@@ -13,13 +13,13 @@ object PortalOverviewParser {
     fun profile(root: JsonElement?): PortalProfile? {
         val raw = root as? JsonObject ?: return null
         val data = (raw["data"] as? JsonObject) ?: raw
-        val name = data.textOf("userName", "realName", "name")
-            ?: raw.textOf("userName", "realName", "name")
+        val name = data.textOf("nc", "userName", "realName", "name", "xm")
+            ?: raw.textOf("nc", "userName", "realName", "name")
             ?: return null
         return PortalProfile(
             displayName = cleanText(name).ifBlank { "同学" },
-            userId = data.textOf("userId", "loginUserId")
-                ?: raw.textOf("userId", "loginUserId")
+            userId = data.textOf("yhm", "userId", "loginUserId", "xh", "gh", "zjh")
+                ?: raw.textOf("yhm", "userId", "loginUserId")
                 ?: "",
         )
     }
@@ -82,7 +82,25 @@ object PortalOverviewParser {
         return first.countFieldOrZero("YJSL", "borrowedCount", "count")
     }
 
+    /** The FUIST endpoint explicitly returns [] when it has no campus-card record.
+     * Null or a malformed nonempty payload is still an error, never a zero balance.
+     */
+    internal data class FuistCardReading(val balance: Double?, val noRecord: Boolean = false)
+
+    internal fun fuistCardReading(root: JsonElement?): FuistCardReading? =
+        if (root is JsonArray && root.isEmpty()) FuistCardReading(null, noRecord = true)
+        else cardBalance(root)?.takeIf { it.isFinite() }?.let { FuistCardReading(it) }
+
+    internal fun mergeCardBalance(previous: Double?, source: PortalSource<FuistCardReading>): Double? =
+        when (source) {
+            is PortalSource.Ready -> source.value.balance
+            else -> previous
+        }
+
     fun cardBalance(root: JsonElement?): Double? {
+        if (root is JsonObject) {
+            doubleOf(root.textOf("balance", "ye", "kye", "JYYE"))?.takeIf { it.isFinite() }?.let { return it }
+        }
         val first = rowsOrNull(root)?.firstOrNull() ?: return null
         return doubleOf(first.textOf("JYYE", "balance", "amount", "ye"))
     }
@@ -149,6 +167,28 @@ object PortalOverviewParser {
             total = total,
             unread = unread,
         )
+    }
+
+    /** The FUIST week endpoint is not a timetable; do not fabricate course totals. */
+    fun fuistAcademicWeek(data: JsonElement): PortalAcademicCalendar? {
+        // Verified official SPA consumes /api/education/week data[0].weekNum and lb.
+        val row = (data as? JsonArray)?.singleOrNull() as? JsonObject ?: return null
+        val termType = (row["lb"] as? JsonPrimitive)?.contentOrNull
+        if (termType !in setOf("3", "4")) return null // 5/6 are vacation, never invent a teaching week
+        val week = (row["weekNum"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it in 1..40 }
+            ?: return null
+        return PortalAcademicCalendar(week = week, totalWeeks = null, classCount = null)
+    }
+
+    /** A missing/invalid/conflicting count is unknown, not zero. */
+    fun fuistLibraryCount(data: JsonElement): Int? {
+        parseFuistLoanSummaryCount(data)?.let { return it }
+        val obj = data as? JsonObject ?: return null
+        val fields = listOf("count", "borrowCount", "total", "jysl", "zjs").filter { it in obj }
+        if (fields.isEmpty()) return null
+        val values = fields.map { (obj[it] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+        if (values.any { it == null || it < 0 }) return null
+        return values.distinct().singleOrNull()
     }
 
     fun academicCalendar(root: JsonElement?): PortalAcademicCalendar? {
@@ -557,4 +597,10 @@ object PortalOverviewParser {
 
 private fun JsonObject.textOf(vararg keys: String): String? = keys.firstNotNullOfOrNull { key ->
     (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+}
+
+/** Observed FUIST /api/tsg/library/info shape. No other statistics imply a current count. */
+internal fun parseFuistLoanSummaryCount(data: JsonElement?): Int? {
+    val record = (data as? JsonArray)?.singleOrNull() as? JsonObject ?: return null
+    return (record["borrowBooksNumber"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()?.takeIf { it >= 0 }
 }

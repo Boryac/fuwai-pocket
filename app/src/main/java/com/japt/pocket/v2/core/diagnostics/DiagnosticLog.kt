@@ -235,7 +235,7 @@ internal fun buildDiagnosticLogExport(
     val time = EXPORT_TIME_FORMAT.format(Instant.ofEpochMilli(exportedAtMillis).atZone(zone))
     val fileName = "japt-pocket-log-${FILE_TIME_FORMAT.format(Instant.ofEpochMilli(exportedAtMillis).atZone(zone))}.txt"
     val content = buildString {
-        appendLine("吉通 · 诊断日志")
+        appendLine("福外口袋 · 诊断日志")
         appendLine("导出时间：$time")
         appendLine("应用版本：${metadata.appVersion} (${metadata.versionCode})")
         appendLine("系统版本：Android ${metadata.androidVersion} (SDK ${metadata.sdkInt})")

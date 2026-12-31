@@ -11,6 +11,9 @@ object TrafficTime {
 
     fun today(clock: Clock = Clock.system(ZONE)): LocalDate = LocalDate.now(clock.withZone(ZONE))
 
+    /** Normal railway presale window: fifteen days including today. */
+    fun lastNormalPresaleDate(today: LocalDate): LocalDate = today.plusDays(14)
+
     fun startOfDayMillis(date: LocalDate): Long = date.atStartOfDay(ZONE).toInstant().toEpochMilli()
 
     fun dateAt(epochMillis: Long): LocalDate = Instant.ofEpochMilli(epochMillis).atZone(ZONE).toLocalDate()

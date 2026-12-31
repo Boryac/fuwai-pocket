@@ -56,6 +56,13 @@ data class ParcelWidgetItem(
 /** 取件码在桌面上的最长展示时长；按包裹所属平台自己的抓取时间计算，不随其它平台刷新续期。 */
 const val PARCEL_WIDGET_PICKUP_TTL_MS = 6 * 60 * 60 * 1000L
 
+/** Per-item timestamps keep newer platform refreshes from renewing old pickup codes. */
+internal fun ParcelWidgetSnapshot.freshItems(nowMs: Long): List<ParcelWidgetItem> =
+    items.filter { item ->
+        val fetchedAt = item.updatedAtMs.takeIf { it > 0L } ?: updatedAtMs
+        fetchedAt > 0L && fetchedAt <= nowMs && nowMs - fetchedAt <= PARCEL_WIDGET_PICKUP_TTL_MS
+    }
+
 @Serializable
 data class ParcelWidgetSnapshot(
     val updatedAtMs: Long = 0L,
@@ -204,12 +211,19 @@ class WidgetSnapshotStore @Inject constructor(
         }
 
     fun readCountdowns(): CountdownWidgetSnapshot = WidgetSessionState.withLock {
-        decode(KEY_COUNTDOWNS, CountdownWidgetSnapshot())
+        val snapshot = decode(KEY_COUNTDOWNS, CountdownWidgetSnapshot())
+        if (snapshot.accountGeneration == currentGenerationLocked()) snapshot else CountdownWidgetSnapshot()
     }
 
-    fun saveCountdowns(snapshot: CountdownWidgetSnapshot): Boolean = WidgetSessionState.withLock {
-        prefs.edit().putString(KEY_COUNTDOWNS, json.encodeToString(snapshot)).commit()
-    }
+    fun saveCountdownsIfCurrent(snapshot: CountdownWidgetSnapshot, expectedGeneration: Long): Boolean =
+        WidgetSessionState.withLock {
+            if (snapshot.accountGeneration != expectedGeneration ||
+                currentGenerationLocked() != expectedGeneration
+            ) {
+                return@withLock false
+            }
+            prefs.edit().putString(KEY_COUNTDOWNS, json.encodeToString(snapshot)).commit()
+        }
 
     /** 调用方必须处于 [WidgetSessionState] 的锁内；先推进代次，再删掉旧快照。 */
     internal fun clearForAccountChangeLocked(): Long {
@@ -219,6 +233,7 @@ class WidgetSnapshotStore @Inject constructor(
             .remove(KEY_SCHEDULE)
             .remove(KEY_PARCELS)
             .remove(KEY_CAMPUS_OVERVIEW)
+            .remove(KEY_COUNTDOWNS)
             .commit()
         return next
     }

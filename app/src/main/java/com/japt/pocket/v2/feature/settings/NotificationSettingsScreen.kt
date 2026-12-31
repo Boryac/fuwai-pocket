@@ -517,7 +517,13 @@ fun NotificationSettingsScreen(
                     SettingsSectionLabel("提醒分类开关")
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NotificationCategory.entries.forEachIndexed { idx, cat ->
+                            NotificationCategory.entries.filter { category ->
+                                when (category) {
+                                    NotificationCategory.CHAT -> com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled
+                                    NotificationCategory.APPROVAL -> com.japt.pocket.v2.core.config.SchoolConfig.PORTAL_BASE.isNotBlank()
+                                    else -> true
+                                }
+                            }.forEachIndexed { idx, cat ->
                                 if (idx > 0) {
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                                 }
@@ -527,9 +533,17 @@ fun NotificationSettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(cat.labelZh, style = MaterialTheme.typography.titleSmall)
+                                        Text(when (cat) {
+                                            NotificationCategory.APPROVAL -> "校内消息与待办"
+                                            NotificationCategory.CAMPUS_ALERT -> "校园公告"
+                                            else -> cat.labelZh
+                                        }, style = MaterialTheme.typography.titleSmall)
                                         Text(
-                                            cat.summaryZh,
+                                            when (cat) {
+                                                NotificationCategory.APPROVAL -> "校内消息与门户待办"
+                                                NotificationCategory.CAMPUS_ALERT -> "重要校内通知与公告"
+                                                else -> cat.summaryZh
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -548,7 +562,7 @@ fun NotificationSettingsScreen(
             // ── 2.5 后台定时巡检与低电量预警阈值 ─────────────────────────────────
             item(key = "notif_bg_poll") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
-                    SettingsSectionLabel("主动后台巡检与阈值")
+                    SettingsSectionLabel("后台刷新")
                     BentoCard(modifier = Modifier.fillMaxWidth()) {
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
@@ -584,7 +598,7 @@ fun NotificationSettingsScreen(
                                             append("上次巡检：${RelativeTime.formatAge(pollInfo.lastRunAtMillis)}")
                                             if (pollInfo.lastSummary.isNotBlank()) append(" · ${pollInfo.lastSummary}")
                                         } else {
-                                            append("自动巡检低电量、审批变更与新快递，并校准考试闹钟（遵守同步策略与免打扰）")
+                                            append("自动刷新已启用的校园提醒与快递，并校准考试闹钟（遵守同步策略与免打扰）")
                                         }
                                     }
                                     Text(
@@ -644,6 +658,7 @@ fun NotificationSettingsScreen(
                                 )
                             }
 
+                            if (com.japt.pocket.v2.core.config.SchoolConfig.ENABLE_ELECTRICITY) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -668,6 +683,7 @@ fun NotificationSettingsScreen(
                                         )
                                     }
                                 }
+                            }
                             }
                         }
                     }
@@ -826,7 +842,7 @@ fun NotificationSettingsScreen(
                                     onClick = {
                                         val ok = viewModel.sendTestDirectNotification(
                                             category = NotificationCategory.APPROVAL,
-                                            title = "审批进度测试 · 点击直达消息中心",
+                                            title = "消息测试 · 点击直达消息中心",
                                             body = "测试通知：点击后将直接进入「全局消息中心」",
                                             targetRoute = NotificationRoute.MESSAGE_CENTER,
                                         )

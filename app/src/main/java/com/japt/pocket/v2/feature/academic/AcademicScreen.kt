@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.academic
 
+import com.japt.pocket.v2.core.time.CampusTime
 import com.japt.pocket.v2.core.designsystem.AppleGlassBackButton
 
 import com.japt.pocket.v2.core.designsystem.appScaffoldContainerColor
@@ -48,9 +49,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -60,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -80,7 +84,11 @@ import com.japt.pocket.v2.core.designsystem.tabular
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.error.toUserMessage
 import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.zf.zfAccountOwner
 import com.japt.pocket.v2.data.zf.ZfAcademicStatusSnapshot
+import com.japt.pocket.v2.data.zf.AcademicOwnerScope
+import com.japt.pocket.v2.data.zf.AcademicSnapshotRepository
+import com.japt.pocket.v2.data.zf.ZfAcademicParser
 import com.japt.pocket.v2.data.zf.ZfCalendarInfo
 import com.japt.pocket.v2.data.zf.ZfEnrolledCourse
 import com.japt.pocket.v2.data.zf.ZfEnrolledCoursesSnapshot
@@ -89,12 +97,14 @@ import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
 import com.japt.pocket.v2.domain.auth.AuthKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -112,134 +122,161 @@ data class AcademicUiState(
     /** null=尚未成功同步过选课名单；非 null 且 courses 为空=教务明确返回的真实空课表。 */
     val enrolledSnapshot: ZfEnrolledCoursesSnapshot? = null,
     val status: ZfAcademicStatusSnapshot? = null,
-    val updatedAtMillis: Long = 0L,
+    val calendarUpdatedAtMillis: Long = 0L,
+    val enrollmentUpdatedAtMillis: Long = 0L,
     val loading: Boolean = false,
     val error: String? = null,
     val requiresZfLogin: Boolean = false,
+    val moduleErrors: Map<String, String> = emptyMap(),
 ) {
     val preferredLoginKind: AuthKind
-        get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
+        get() = AuthKind.ZF
 
     val hasAnyCachedData: Boolean
         get() = calendar != null || profile != null || enrolledSnapshot != null || enrolledCourses.isNotEmpty() || status != null
 }
 
 private data class AcademicLoadStatus(
+    val scope: AcademicOwnerScope? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val requiresZfLogin: Boolean = false,
+    val moduleErrors: Map<String, String> = emptyMap(),
 )
 
 @HiltViewModel
 class AcademicViewModel @Inject constructor(
     private val authSession: AuthSessionController,
     private val syncCoordinator: ZfSyncCoordinator,
+    private val snapshotRepository: AcademicSnapshotRepository,
 ) : ViewModel() {
 
     private val loadStatus = MutableStateFlow(AcademicLoadStatus())
     private var syncJob: Job? = null
     private var lastSyncedVersion: Long = Long.MIN_VALUE
+    private var lastSyncedScope: AcademicOwnerScope? = null
+    private val publishedScope = MutableStateFlow<AcademicOwnerScope?>(null)
 
-    private val dataBundle = combine(
-        syncCoordinator.observeCalendar(),
-        syncCoordinator.observeProfile(),
-        syncCoordinator.observeEnrolledCourses(),
-        syncCoordinator.observeAcademicStatus(),
-    ) { cal, prof, enrolled, st ->
-        DataQuad(cal, prof, enrolled, st)
+    /** Epoch changes invalidate a published identity before accountInfo publishes its replacement. */
+    private fun currentAcademicScope(): AcademicOwnerScope? {
+        val published = publishedScope.value ?: return null
+        return published.takeIf {
+            authSession.currentCasAccountEpoch() == it.casEpoch &&
+                authSession.currentZfAccountEpoch() == it.zfEpoch &&
+                zfAccountOwner(authSession.accountInfo.value) == it.owner
+        }
     }
+
+    private val ownerScope = combine(
+        publishedScope, authSession.casAccountEpoch, authSession.zfAccountEpoch,
+    ) { published, cas, zf ->
+        published?.takeIf { it.casEpoch == cas && it.zfEpoch == zf }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val dataBundle = snapshotRepository.observe(ownerScope)
 
     val state: StateFlow<AcademicUiState> = combine(
         authSession.connectedKinds,
+        ownerScope,
         dataBundle,
         loadStatus,
-    ) { kinds, bundle, st ->
-        val latestAt = listOf(
-            bundle.cal?.updatedAtMillis ?: 0L,
-            bundle.prof?.updatedAtMillis ?: 0L,
-            bundle.enrolled?.updatedAtMillis ?: 0L,
-            bundle.status?.updatedAtMillis ?: 0L,
-        ).maxOrNull() ?: 0L
+    ) { kinds, scope, tagged, load ->
+        val current = currentAcademicScope()?.takeIf { it == scope && AuthKind.ZF in kinds }
+        // A buffered old bundle can still be emitted during a switch; never accept it for the new owner.
+        val bundle = tagged.forScope(current)
+        val st = load.takeIf { it.scope == current } ?: AcademicLoadStatus()
         AcademicUiState(
             casConnected = AuthKind.CAS in kinds,
-            zfConnected = AuthKind.ZF in kinds,
-            calendar = bundle.cal?.value,
-            profile = bundle.prof?.value,
+            zfConnected = current != null && AuthKind.ZF in kinds,
+            calendar = bundle.calendar?.value,
+            profile = bundle.profile?.value,
             enrolledCourses = bundle.enrolled?.value?.courses.orEmpty(),
             enrolledSnapshot = bundle.enrolled?.value,
             status = bundle.status?.value,
-            updatedAtMillis = latestAt,
+            calendarUpdatedAtMillis = bundle.calendar?.updatedAtMillis ?: 0L,
+            enrollmentUpdatedAtMillis = bundle.enrolled?.updatedAtMillis ?: 0L,
             loading = st.loading,
             error = st.error,
             requiresZfLogin = st.requiresZfLogin,
+            moduleErrors = st.moduleErrors,
         )
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = AcademicUiState(
-            casConnected = authSession.isConnected(AuthKind.CAS),
-            zfConnected = authSession.isConnected(AuthKind.ZF),
-        ),
+        started = SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0),
+        initialValue = AcademicUiState(),
     )
 
     init {
+        // Match the coordinator's synchronous publication capture; a queued observer must not
+        // stamp an old account with a newer epoch during account-cache invalidation.
+        viewModelScope.launch(Dispatchers.Unconfined) {
+            authSession.accountInfo.collect { info ->
+                publishedScope.value = zfAccountOwner(info)?.let {
+                    AcademicOwnerScope(it, authSession.currentCasAccountEpoch(), authSession.currentZfAccountEpoch())
+                }
+            }
+        }
         viewModelScope.launch {
-            combine(
-                authSession.connectedKinds,
-                authSession.zfSessionVersion,
-            ) { kinds, ver -> (AuthKind.ZF in kinds) to ver }
+            combine(ownerScope, authSession.zfSessionVersion) { scope, ver -> scope to ver }
                 .distinctUntilChanged()
-                .collect { (connected, ver) ->
-                    if (connected && loadStatus.value.requiresZfLogin) {
-                        loadStatus.update { it.copy(requiresZfLogin = false, error = null) }
+                .collectLatest { (scope, ver) ->
+                    if (scope != lastSyncedScope) {
+                        syncJob?.cancel()
+                        syncJob = null
+                        loadStatus.value = AcademicLoadStatus(scope)
+                        lastSyncedVersion = Long.MIN_VALUE
+                        lastSyncedScope = scope
                     }
-                    // 只在已连接且会话版本变化时同步；未连接时不要把版本“消费”掉，避免重新登录后不自动刷新。
-                    if (connected && ver != lastSyncedVersion) {
+                    if (scope != null && scope == currentAcademicScope() && ver != lastSyncedVersion) {
                         val isInitial = lastSyncedVersion == Long.MIN_VALUE
                         lastSyncedVersion = ver
                         if (isInitial) delay(220L)
-                        refresh()
+                        if (scope == currentAcademicScope()) refresh()
                     }
                 }
         }
     }
 
-    /** 返回本次真实同步 Job；教务未连接或已有同步在途时返回 null，不触发空转指示器。 */
+    private fun publishStatus(scope: AcademicOwnerScope, status: AcademicLoadStatus) {
+        if (scope == currentAcademicScope()) loadStatus.value = status.copy(scope = scope)
+    }
+
     fun refresh(): Job? {
-        if (!authSession.isConnected(AuthKind.ZF)) {
-            loadStatus.value = AcademicLoadStatus(
-                loading = false,
-                error = "请先连接校园账号以同步官方校历、本学期选课与学籍档案。",
-                requiresZfLogin = true,
-            )
+        val scope = currentAcademicScope()
+        if (scope == null || !authSession.isConnected(AuthKind.ZF)) {
+            // During an account switch do not display an old account or announce a false logout.
+            if (!authSession.isConnected(AuthKind.ZF)) {
+                loadStatus.value = AcademicLoadStatus(
+                    error = "请连接教务账号以同步个人选课与学籍档案。",
+                    requiresZfLogin = true,
+                )
+            }
             return null
         }
         if (syncJob?.isActive == true) return null
         val job = viewModelScope.launch {
-            loadStatus.value = AcademicLoadStatus(loading = true)
+            if (scope != currentAcademicScope()) return@launch
+            publishStatus(scope, AcademicLoadStatus(loading = true))
             try {
-                syncCoordinator.refreshAcademicOnly()
-                loadStatus.value = AcademicLoadStatus(loading = false)
+                var failures = emptyMap<String, Throwable>()
+                syncCoordinator.refreshAcademicOnly(onModuleFailures = { failures = it })
+                val labels = mapOf("calendar" to "校历", "profile" to "学籍", "enrolled" to "选课", "evaluation" to "评教", "warnings" to "预警")
+                publishStatus(scope, AcademicLoadStatus(
+                    moduleErrors = failures.mapValues { (key, cause) -> "${labels[key]}：${cause.toUserMessage()}" },
+                    requiresZfLogin = failures.values.any { it is AppError.ReLoginRequired },
+                ))
             } catch (e: CancellationException) {
+                publishStatus(scope, AcademicLoadStatus())
                 throw e
             } catch (e: AppError.ReLoginRequired) {
-                loadStatus.value = AcademicLoadStatus(
-                    loading = false,
-                    error = e.toUserMessage(),
-                    requiresZfLogin = true,
-                )
+                publishStatus(scope, AcademicLoadStatus(error = e.toUserMessage(), requiresZfLogin = true))
             } catch (e: Throwable) {
-                loadStatus.value = AcademicLoadStatus(
-                    loading = false,
-                    error = e.toUserMessage(),
-                )
+                publishStatus(scope, AcademicLoadStatus(error = e.toUserMessage()))
             }
         }
         syncJob = job
         return job
     }
-
-    private data class DataQuad<A, B, C, D>(val cal: A, val prof: B, val enrolled: C, val status: D)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -288,7 +325,7 @@ fun AcademicScreen(
                 enabled = state.zfConnected,
                 modifier = Modifier.weight(1f),
             ) {
-                if (!state.zfConnected && !state.hasAnyCachedData) {
+                if (!state.zfConnected && tabIndex != 0) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
@@ -296,9 +333,9 @@ fun AcademicScreen(
                         item(key = "unauth") {
                             EmptyStateCard(
                                 icon = AppIcons.CalendarMonth,
-                                title = "登录校园账号",
-                                message = "登录后可查看校历、选课、学籍信息和评教状态。",
-                                actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务系统",
+                                title = "登录正方教务",
+                                message = "登录后可查看个人选课、学籍信息和评教状态。",
+                                actionLabel = "登录正方教务",
                                 onAction = { onOpenLogin(state.preferredLoginKind) },
                             )
                         }
@@ -315,19 +352,29 @@ fun AcademicScreen(
                         },
                         label = "academic_tab",
                     ) { activeTab ->
-                        when (activeTab) {
+                        if (activeTab != 0 && !state.zfConnected) {
+                            Box(Modifier.fillMaxSize().padding(16.dp)) {
+                                EmptyStateCard(
+                                    icon = AppIcons.CalendarMonth,
+                                    title = "登录后查看",
+                                    message = "登录教务后可查看个人学业信息。",
+                                    actionLabel = "登录教务账号",
+                                    onAction = { onOpenLogin(AuthKind.ZF) },
+                                )
+                            }
+                        } else when (activeTab) {
                             0 -> CalendarTab(
-                                state = state,
+                                state = state.copy(error = state.error ?: state.moduleErrors["calendar"]),
                                 onOpenLogin = onOpenLogin,
                                 onRefresh = { viewModel.refresh() },
                             )
                             1 -> EnrolledCoursesTab(
-                                state = state,
+                                state = state.copy(error = state.error ?: state.moduleErrors["enrolled"]),
                                 onOpenLogin = onOpenLogin,
                                 onRefresh = { viewModel.refresh() },
                             )
                             else -> ProfileAndStatusTab(
-                                state = state,
+                                state = state.copy(error = state.error ?: listOfNotNull(state.moduleErrors["profile"], state.moduleErrors["evaluation"], state.moduleErrors["warnings"]).joinToString("\n").ifBlank { null }),
                                 onOpenLogin = onOpenLogin,
                                 onRefresh = { viewModel.refresh() },
                             )
@@ -339,6 +386,14 @@ fun AcademicScreen(
     }
 }
 
+/** Public display is never inserted into the authenticated state/cache and never reveals a stale account. */
+internal fun academicCalendarForDisplay(
+    zfConnected: Boolean,
+    personalCalendar: ZfCalendarInfo?,
+    today: LocalDate,
+): ZfCalendarInfo? =
+    personalCalendar.takeIf { zfConnected } ?: ZfAcademicParser.publicFuistCalendarForDate(today)
+
 @Composable
 private fun CalendarTab(
     state: AcademicUiState,
@@ -346,19 +401,46 @@ private fun CalendarTab(
     onRefresh: () -> Unit,
 ) {
     var showAllWeeks by remember { mutableStateOf(false) }
+    val today by produceState(initialValue = CampusTime.today()) {
+        while (true) {
+            delay(60_000L)
+            value = CampusTime.today()
+        }
+    }
+    val cal = remember(state.zfConnected, state.calendar, today) {
+        academicCalendarForDisplay(state.zfConnected, state.calendar, today)
+    }
+    val publicFallback = !state.zfConnected || state.calendar == null
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item(key = "official_calendar_link") {
+            val uriHandler = LocalUriHandler.current
+            var openError by remember { mutableStateOf(false) }
+            BentoCard(modifier = Modifier.fillMaxWidth()) {
+                Text("福州外语外贸学院 · 官方校历", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "2026–2027 学年，教务处公示原图；无需登录。教学调整以学校通知为准。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = {
+                    openError = runCatching {
+                        uriHandler.openUri(ZfAcademicParser.FUIST_PUBLIC_CALENDAR_URL)
+                    }.isFailure
+                }) { Text("查看教务处校历原文") }
+                if (openError) Text("无法打开浏览器，请稍后重试。", color = MaterialTheme.colorScheme.error)
+            }
+        }
         if (!state.error.isNullOrBlank()) {
             item(key = "cal_err") {
                 AcademicErrorCard(state = state, onOpenLogin = onOpenLogin, onRefresh = onRefresh)
             }
         }
 
-        val cal = state.calendar
         if (state.loading && cal == null) {
             item(key = "cal_skel_h") { SkeletonHeroCard() }
             item(key = "cal_skel_l") { SkeletonListItems(count = 4) }
@@ -366,19 +448,32 @@ private fun CalendarTab(
             item(key = "cal_empty") {
                 EmptyStateCard(
                     icon = AppIcons.CalendarMonth,
-                    title = "暂未获取到校历",
-                    message = "下拉刷新或点击下方按钮同步本学期教学周历。",
-                    actionLabel = "同步校历",
-                    onAction = onRefresh,
+                    title = if (state.zfConnected) "暂未获取到校历" else "暂无已核实的当前校历",
+                    message = if (state.zfConnected) "下拉刷新或点击下方按钮同步本学期教学周历。"
+                    else "公开校历只覆盖已核实的 2026–2027 学年两个学期，当前日期不在该区间。",
+                    actionLabel = if (state.zfConnected) "同步校历" else "登录正方教务",
+                    onAction = if (state.zfConnected) onRefresh else { { onOpenLogin(AuthKind.ZF) } },
                 )
             }
         } else {
             item(key = "calendar_hero") {
-                CalendarHeroCard(calendar = cal, updatedAtMillis = state.updatedAtMillis)
+                CalendarHeroCard(
+                    calendar = cal,
+                    updatedAtMillis = state.calendarUpdatedAtMillis,
+                    today = today,
+                    publicFallback = publicFallback,
+                )
+            }
+            if (publicFallback && !state.zfConnected) {
+                item(key = "personal_calendar_login") {
+                    TextButton(onClick = { onOpenLogin(AuthKind.ZF) }) {
+                        Text("登录教务，查看个人选课与学籍")
+                    }
+                }
             }
             item(key = "calendar_weeks_hdr") {
                 ExpressiveSectionHeader(
-                    title = "学期教学周历",
+                    title = if (publicFallback) "公开校历周次" else "学期教学周历",
                     trailing = {
                         TextButton(onClick = { showAllWeeks = !showAllWeeks }) {
                             Text(if (showAllWeeks) "只看近期" else "全部 ${cal.totalWeeks} 周")
@@ -392,12 +487,15 @@ private fun CalendarTab(
                 )
             }
             item(key = "calendar_weeks_list") {
-                SemesterWeeksCard(calendar = cal, showAll = showAllWeeks)
+                SemesterWeeksCard(calendar = cal, showAll = showAllWeeks, today = today)
             }
         }
         item(key = "cal_pad") { Spacer(Modifier.height(16.dp)) }
     }
 }
+
+internal fun normalizedAcademicCategory(selected: String, categories: List<String>): String =
+    selected.takeIf { categories.size > 1 && it in categories }.orEmpty()
 
 @Composable
 private fun EnrolledCoursesTab(
@@ -409,8 +507,12 @@ private fun EnrolledCoursesTab(
     val categories = remember(state.enrolledCourses) {
         state.enrolledCourses.map { it.category }.filter { it.isNotBlank() }.distinct()
     }
-    val visibleCourses = remember(state.enrolledCourses, selectedCategory) {
-        if (selectedCategory.isBlank()) state.enrolledCourses else state.enrolledCourses.filter { it.category == selectedCategory }
+    val effectiveCategory = normalizedAcademicCategory(selectedCategory, categories)
+    LaunchedEffect(categories, selectedCategory) {
+        if (selectedCategory != effectiveCategory) selectedCategory = effectiveCategory
+    }
+    val visibleCourses = remember(state.enrolledCourses, effectiveCategory) {
+        if (effectiveCategory.isBlank()) state.enrolledCourses else state.enrolledCourses.filter { it.category == effectiveCategory }
     }
     val totalCredits = remember(visibleCourses) {
         Math.round(visibleCourses.sumOf { it.creditValue } * 10.0) / 10.0
@@ -465,7 +567,7 @@ private fun EnrolledCoursesTab(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        FreshnessBadge(updatedAtMillis = state.updatedAtMillis)
+                        FreshnessBadge(updatedAtMillis = state.enrollmentUpdatedAtMillis)
                     }
                 }
             }
@@ -477,14 +579,14 @@ private fun EnrolledCoursesTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         FilterChip(
-                            selected = selectedCategory.isBlank(),
+                            selected = effectiveCategory.isBlank(),
                             onClick = { selectedCategory = "" },
                             label = { Text("全部 (${state.enrolledCourses.size})") },
                         )
                         categories.forEach { cat ->
                             FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = if (selectedCategory == cat) "" else cat },
+                                selected = effectiveCategory == cat,
+                                onClick = { selectedCategory = if (effectiveCategory == cat) "" else cat },
                                 label = { Text(cat) },
                             )
                         }
@@ -645,7 +747,7 @@ private fun ProfileAndStatusTab(
                         },
                     ) {
                         MorphIcon(
-                            icon = if ((st?.warningCount ?: 0) > 0) AppIcons.Warning else AppIcons.CheckCircle,
+                            icon = if (st?.warningChecked != true || st.warningCount > 0) AppIcons.Warning else AppIcons.CheckCircle,
                             contentDescription = null,
                             tint = if ((st?.warningCount ?: 0) > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             size = 22.dp,
@@ -696,7 +798,7 @@ private fun ProfileAndStatusTab(
                 }
             }
 
-            val warnings = state.status?.warnings.orEmpty()
+            val warnings = state.status?.takeIf { it.warningChecked }?.warnings.orEmpty()
             if (warnings.isNotEmpty()) {
                 item(key = "warn_list") {
                     BentoCard(
@@ -739,8 +841,9 @@ private fun AcademicErrorCard(
 private fun CalendarHeroCard(
     calendar: ZfCalendarInfo,
     updatedAtMillis: Long,
+    today: LocalDate,
+    publicFallback: Boolean,
 ) {
-    val today = remember { LocalDate.now() }
     val curWeek = remember(calendar, today) { calendar.currentWeek(today) }
     val daysLeft = remember(calendar, today) { calendar.daysUntilEnd(today) }
     val progress = (curWeek.toFloat() / calendar.totalWeeks.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
@@ -778,7 +881,15 @@ private fun CalendarHeroCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(4.dp))
-                    FreshnessBadge(updatedAtMillis = updatedAtMillis)
+                    if (publicFallback) {
+                        StatusPill(
+                            text = "公开校历 · 无需登录",
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        FreshnessBadge(updatedAtMillis = updatedAtMillis)
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -810,6 +921,14 @@ private fun CalendarHeroCard(
                 strokeCap = StrokeCap.Round,
             )
             Spacer(Modifier.height(12.dp))
+            if (calendar.sourceUrl == ZfAcademicParser.FUIST_PUBLIC_CALENDAR_URL) {
+                Text(
+                    text = "学校公布校历 · 周日起算；节假日及调课以教务通知为准",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -817,7 +936,7 @@ private fun CalendarHeroCard(
             ) {
                 Text(
                     text = buildString {
-                        append("开学 ${calendar.startDate}")
+                        append("第1周起 ${calendar.startDate}")
                         if (calendar.endDate.isNotBlank()) append(" · 结课 ${calendar.endDate}")
                     },
                     style = MaterialTheme.typography.bodySmall.tabular(),
@@ -844,8 +963,8 @@ private fun CalendarHeroCard(
 private fun SemesterWeeksCard(
     calendar: ZfCalendarInfo,
     showAll: Boolean,
+    today: LocalDate,
 ) {
-    val today = remember { LocalDate.now() }
     val curWeek = remember(calendar, today) { calendar.currentWeek(today) }
     val fmt = remember { DateTimeFormatter.ofPattern("MM/dd") }
     val classDateSet = remember(calendar.classDates) { calendar.classDates.toSet() }

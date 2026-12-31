@@ -19,7 +19,7 @@ import com.japt.pocket.v2.data.prefs.NotificationPolicyMirror
 import java.time.Instant
 import java.time.format.DateTimeFormatter
 
-/** 课前十分钟通知：高优先级通道、明确写“记得带书”，点击直接打开吉通。 */
+/** 课前十分钟通知：高优先级通道、明确写“记得带书”，点击直接打开福外口袋。 */
 object ClassReminderNotifier {
     const val CHANNEL_ID = "class_reminder_v1"
     private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
@@ -66,7 +66,7 @@ object ClassReminderNotifier {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
-            .setSubText("吉通 · 上课提醒")
+            .setSubText("福外口袋 · 上课提醒")
             .setCategory(Notification.CATEGORY_EVENT)
             .setAutoCancel(true)
             .setContentIntent(contentIntent)

@@ -47,7 +47,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -78,6 +83,7 @@ import io.github.neoruaa.glasmio.ui.GlasmioTabItem
 import com.japt.pocket.v2.core.navigation.AppDestination
 import com.japt.pocket.v2.core.navigation.LocalBottomBarOverlayPadding
 import com.japt.pocket.v2.core.navigation.NotificationRoute
+import com.japt.pocket.v2.core.navigation.isSchoolDestinationEnabled
 import com.japt.pocket.v2.data.prefs.NavBarStyle
 import com.japt.pocket.v2.data.prefs.StartTabPref
 import com.japt.pocket.v2.domain.auth.AuthKind
@@ -107,7 +113,12 @@ import com.japt.pocket.v2.feature.notice.NoticeDetailScreen
 import com.japt.pocket.v2.feature.notice.NoticeScreen
 import com.japt.pocket.v2.feature.parcel.ui.ParcelScreen
 import com.japt.pocket.v2.feature.qiekj.QiekjLifeScreen
+import com.japt.pocket.v2.feature.xiaoyi.XiaoyiScreen
+import com.japt.pocket.v2.feature.yixiaoyuan.YiXiaoyuanScreen
 import com.japt.pocket.v2.feature.qr.QR_SCAN_PURPOSE_KEY
+import com.japt.pocket.v2.core.navigation.QIEKJ_LOGIN_SCAN_PURPOSE
+import com.japt.pocket.v2.feature.qr.QiekjLoginScanMailbox
+import com.japt.pocket.v2.feature.qr.nonSecretQrResult
 import com.japt.pocket.v2.feature.qr.QR_SCAN_RESULT_KEY
 import com.japt.pocket.v2.feature.qr.QrScanScreen
 import com.japt.pocket.v2.feature.qzxy.QzxyWaterScreen
@@ -237,11 +248,17 @@ private fun SecondaryPageHost(content: @Composable () -> Unit) {
 }
 
 private inline fun <reified T : Any> NavGraphBuilder.secondaryScreen(
+    enabled: Boolean = true,
+    noinline onDisabled: ((NavBackStackEntry) -> Unit)? = null,
     crossinline content: @Composable (NavBackStackEntry) -> Unit,
 ) {
     composable<T> { entry ->
         SecondaryPageHost {
-            content(entry)
+            if (enabled) {
+                content(entry)
+            } else {
+                LaunchedEffect(entry) { onDisabled?.invoke(entry) }
+            }
         }
     }
 }
@@ -252,6 +269,7 @@ fun AppNavHost(
     navBarStyle: NavBarStyle = NavBarStyle.CLASSIC,
     pendingNotificationRoute: String? = null,
     onConsumeNotificationRoute: () -> Unit = {},
+    onDisclaimerAccepted: () -> Unit = {},
 ) {
     @Suppress("UNUSED_VARIABLE")
     val ignoredNavBarStyle = navBarStyle
@@ -261,6 +279,13 @@ fun AppNavHost(
     val haptics = LocalHapticFeedback.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val backStackEntry by navController.currentBackStackEntryAsState()
+    val qiekjLoginScan = remember { QiekjLoginScanMailbox() }
+    LaunchedEffect(backStackEntry?.id) {
+        val current = backStackEntry
+        if (current?.destination?.hasRoute(AppDestination.QrScan::class) != true) {
+            qiekjLoginScan.discardUnlessTarget(current?.id)
+        }
+    }
     val currentDest = backStackEntry?.destination
     val showBottomBar = currentDest?.hierarchy?.any { it.hasRoute(AppDestination.Home::class) } == true
     var homeScrollTopTick by remember { mutableIntStateOf(0) }
@@ -328,6 +353,15 @@ fun AppNavHost(
 
     fun openLogin(kind: AuthKind) = navController.navigate(loginDestinationFor(kind))
 
+    // Keep typed graph destinations registered for saved-state migrations without creating old providers.
+    fun dismissDisabledDestination(entry: NavBackStackEntry) {
+        if (navController.currentBackStackEntry == entry) {
+            if (!navController.popBackStack()) {
+                navController.navigate(AppDestination.Home) { launchSingleTop = true }
+            }
+        }
+    }
+
     fun switchTab(tab: TopLevelTab, alreadySelected: Boolean, withHaptic: Boolean = true) {
         if (withHaptic) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (!showBottomBar) {
@@ -371,7 +405,7 @@ fun AppNavHost(
                 (context as? Activity)?.finish()
             } else {
                 lastBackPressedAt = now
-                AppCenterHudBus.show("再按一次退出吉通")
+                AppCenterHudBus.show("再按一次退出福外口袋")
             }
         }
     }
@@ -391,6 +425,22 @@ fun AppNavHost(
     }
 
     val bottomContentInset = if (showBottomBar) BottomBarOverlayHeight else 0.dp
+    // 路由层统一管理状态栏图标/文字明暗：仅「我的」顶部蓝底封面仍在状态栏下方时使用浅色字；
+    // 滚出封面后或切离「我的」（Me→Tools→Home）均严格随深浅主题即时切换，避免白字浅底。
+    var meCoverVisible by remember { mutableStateOf(true) }
+    val isMeCoverVisible = showBottomBar && selectedTopTab == TopLevelTab.ME && meCoverVisible
+    val isDarkTheme = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val hostView = LocalView.current
+    LaunchedEffect(isMeCoverVisible, isDarkTheme, hostView) {
+        val window = generateSequence(hostView.context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+        window?.let {
+            WindowCompat.getInsetsController(it, hostView).isAppearanceLightStatusBars =
+                !isMeCoverVisible && !isDarkTheme
+        }
+    }
     val glasmioTabs = remember {
         listOf(
             GlasmioTabItem(TopLevelTab.HOME, TopLevelTab.HOME.label, SfSymbol.HouseFilled),
@@ -497,7 +547,7 @@ fun AppNavHost(
                                         onOpenLogin = ::openLogin,
                                         onOpenDestination = { dest -> navController.navigate(dest) },
                                         announcementBanner = {
-                                            HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap))
+                                            if (com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) { HomeAnnouncementBannerSlot(modifier = Modifier.padding(top = AppSpacing.SectionGap)) }
                                         },
                                     )
                                     TopLevelTab.SCHEDULE -> ScheduleScreen(
@@ -511,9 +561,9 @@ fun AppNavHost(
                                     )
                                     TopLevelTab.ME -> MeScreen(
                                         scrollToTopTick = meScrollTopTick,
+                                        onCoverVisibilityChanged = { meCoverVisible = it },
                                         onOpenLogin = ::openLogin,
-                                        onOpenAcademic = { navController.navigate(AppDestination.Academic) },
-                                        onOpenCampusCard = { navController.navigate(AppDestination.CampusCard) },
+                                        onOpenCampusCard = { navController.navigate(AppDestination.YiXiaoyuan) },
                                         onOpenSettings = { navController.navigate(AppDestination.Settings) },
                                     )
                                 }
@@ -557,26 +607,20 @@ fun AppNavHost(
             secondaryScreen<AppDestination.About> {
                 AboutScreen(
                     onBack = { navController.popBackStack() },
-                    onOpenSponsor = { navController.navigate(AppDestination.Sponsor) },
+                    onOpenSponsor = {},
                 )
             }
             secondaryScreen<AppDestination.Sponsor> {
-                SponsorScreen(onBack = { navController.popBackStack() })
+                // 屏蔽上游未核验的赞助收款二维码页面，仅保留 AboutScreen 中的 MIT 许可与致谢信息。
+                LaunchedEffect(Unit) {
+                    navController.popBackStack()
+                }
             }
             secondaryScreen<AppDestination.CampusCard> {
-                CardScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenLogin = ::openLogin,
-                    onOpenCampusCode = { navController.navigate(AppDestination.CampusCode) },
-                )
+                YiXiaoyuanScreen(onBack = { navController.popBackStack() }, onOpenLogin = { openLogin(AuthKind.CAS) })
             }
             secondaryScreen<AppDestination.CampusCode> {
-                CampusCodeScreen(
-                    onBack = { navController.popBackStack() },
-                    onOpenCampusCard = {
-                        navController.navigate(AppDestination.CampusCard) { launchSingleTop = true }
-                    },
-                )
+                YiXiaoyuanScreen(onBack = { navController.popBackStack() }, onOpenLogin = { openLogin(AuthKind.CAS) })
             }
             secondaryScreen<AppDestination.Grades> {
                 GradeScreen(
@@ -598,17 +642,24 @@ fun AppNavHost(
             }
             secondaryScreen<AppDestination.Countdown> {
                 CountdownScreen(
+                    onOpenLogin = ::openLogin,
                     onBack = { navController.popBackStack() },
                 )
             }
-            secondaryScreen<AppDestination.Chat> {
+            secondaryScreen<AppDestination.Chat>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Chat),
+                onDisabled = ::dismissDisabledDestination,
+            ) {
                 ChatScreen(
                     onBack = { navController.popBackStack() },
                     onOpenSettings = { navController.navigate(AppDestination.Settings) },
                     onOpenProfileSettings = { navController.navigate(AppDestination.ChatProfileSettings) },
                 )
             }
-            secondaryScreen<AppDestination.ChatProfileSettings> {
+            secondaryScreen<AppDestination.ChatProfileSettings>(
+                enabled = isSchoolDestinationEnabled(AppDestination.ChatProfileSettings),
+                onDisabled = ::dismissDisabledDestination,
+            ) {
                 ChatProfileScreen(onBack = { navController.popBackStack() })
             }
             secondaryScreen<AppDestination.TrainTickets> {
@@ -619,7 +670,18 @@ fun AppNavHost(
             secondaryScreen<AppDestination.BusQuery> {
                 BusQueryScreen(onBack = { navController.popBackStack() })
             }
-            secondaryScreen<AppDestination.Charging> {
+            secondaryScreen<AppDestination.YiXiaoyuan> {
+                YiXiaoyuanScreen(onBack = { navController.popBackStack() }, onOpenLogin = { openLogin(AuthKind.CAS) })
+            }
+            secondaryScreen<AppDestination.Xiaoyi> {
+                XiaoyiScreen(
+                    onBack = { navController.popBackStack() },
+                )
+            }
+            secondaryScreen<AppDestination.Charging>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Charging),
+                onDisabled = ::dismissDisabledDestination,
+            ) {
                 ChargingScreen(
                     onBack = { navController.popBackStack() },
                 )
@@ -661,7 +723,10 @@ fun AppNavHost(
                     onOpenDestination = { dest -> navController.navigate(dest) },
                 )
             }
-            secondaryScreen<AppDestination.Leave> { entry ->
+            secondaryScreen<AppDestination.Leave>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Leave()),
+                onDisabled = ::dismissDisabledDestination,
+            ) { entry ->
                 val route = entry.toRoute<AppDestination.Leave>()
                 LeaveScreen(
                     initialTab = route.initialTab,
@@ -695,7 +760,10 @@ fun AppNavHost(
                     onOpenNotificationSettings = { navController.navigate(AppDestination.NotificationSettings) },
                 )
             }
-            secondaryScreen<AppDestination.Logistics> { entry ->
+            secondaryScreen<AppDestination.Logistics>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Logistics()),
+                onDisabled = ::dismissDisabledDestination,
+            ) { entry ->
                 val route = entry.toRoute<AppDestination.Logistics>()
                 LogisticsScreen(
                     initialTab = route.initialTab,
@@ -703,13 +771,19 @@ fun AppNavHost(
                     onOpenLogin = ::openLogin,
                 )
             }
-            secondaryScreen<AppDestination.Volunteer> {
+            secondaryScreen<AppDestination.Volunteer>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Volunteer),
+                onDisabled = ::dismissDisabledDestination,
+            ) {
                 VolunteerScreen(
                     onBack = { navController.popBackStack() },
                     onOpenLogin = ::openLogin,
                 )
             }
-            secondaryScreen<AppDestination.Electricity> { entry ->
+            secondaryScreen<AppDestination.Electricity>(
+                enabled = isSchoolDestinationEnabled(AppDestination.Electricity),
+                onDisabled = ::dismissDisabledDestination,
+            ) { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
@@ -731,7 +805,10 @@ fun AppNavHost(
                     onBack = { navController.popBackStack() },
                 )
             }
-            secondaryScreen<AppDestination.QzxyWater> { entry ->
+            secondaryScreen<AppDestination.QzxyWater>(
+                enabled = isSchoolDestinationEnabled(AppDestination.QzxyWater),
+                onDisabled = ::dismissDisabledDestination,
+            ) { entry ->
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
@@ -757,8 +834,13 @@ fun AppNavHost(
                 val scanned by entry.savedStateHandle
                     .getStateFlow<String?>(QR_SCAN_RESULT_KEY, null)
                     .collectAsStateWithLifecycle()
+                val purpose by entry.savedStateHandle
+                    .getStateFlow<String?>(QR_SCAN_PURPOSE_KEY, null)
+                    .collectAsStateWithLifecycle()
                 QiekjLifeScreen(
                     scannedRaw = scanned,
+                    scannedPurpose = purpose,
+                    takeLoginScan = { qiekjLoginScan.take(entry.id) },
                     onConsumeScan = {
                         entry.savedStateHandle[QR_SCAN_RESULT_KEY] = null
                         entry.savedStateHandle[QR_SCAN_PURPOSE_KEY] = null
@@ -767,8 +849,18 @@ fun AppNavHost(
                         navController.navigate(
                             AppDestination.QrScan(
                                 purpose = "qiekj",
-                                title = "扫胖乖设备码或登录码",
-                                hint = "对准饮水机/洗衣机/吹风机胖乖码，或迁移登录码",
+                                title = "扫胖乖设备码",
+                                hint = "对准饮水机、洗衣机或吹风机上的胖乖码",
+                            ),
+                        )
+                    },
+                    onOpenLoginScan = {
+                        qiekjLoginScan.clear()
+                        navController.navigate(
+                            AppDestination.QrScan(
+                                purpose = QIEKJ_LOGIN_SCAN_PURPOSE,
+                                title = "扫胖乖登录迁移码",
+                                hint = "仅扫描你自己的胖乖账号迁移码",
                             ),
                         )
                     },
@@ -781,9 +873,19 @@ fun AppNavHost(
                     title = route.title,
                     hint = route.hint,
                     onResult = { raw ->
-                        navController.previousBackStackEntry?.savedStateHandle?.apply {
-                            set(QR_SCAN_PURPOSE_KEY, route.purpose)
-                            set(QR_SCAN_RESULT_KEY, raw)
+                        val previous = navController.previousBackStackEntry
+                        if (route.purpose == QIEKJ_LOGIN_SCAN_PURPOSE) {
+                            if (previous != null && previous.destination.hasRoute(AppDestination.QiekjLife::class)) {
+                                qiekjLoginScan.offer(previous.id, raw)
+                                // A non-secret marker survives process recreation so the login UI can request a rescan.
+                                previous.savedStateHandle.set<String?>(QR_SCAN_RESULT_KEY, null)
+                                previous.savedStateHandle[QR_SCAN_PURPOSE_KEY] = QIEKJ_LOGIN_SCAN_PURPOSE
+                            }
+                        } else {
+                            previous?.savedStateHandle?.apply {
+                                set(QR_SCAN_PURPOSE_KEY, route.purpose)
+                                set(QR_SCAN_RESULT_KEY, nonSecretQrResult(raw))
+                            }
                         }
                         navController.popBackStack()
                     },
@@ -797,22 +899,12 @@ fun AppNavHost(
                 CasLoginScreen(
                     onDone = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
-                    onOpenZfLogin = {
-                        navController.navigate(AppDestination.ZfLogin) {
-                            popUpTo<AppDestination.CasLogin> { inclusive = true }
-                        }
-                    },
                 )
             }
             secondaryScreen<AppDestination.ZfLogin> {
                 ZfLoginScreen(
                     onDone = { navController.popBackStack() },
                     onBack = { navController.popBackStack() },
-                    onOpenUnifiedLogin = {
-                        navController.navigate(AppDestination.CasLogin) {
-                            popUpTo<AppDestination.ZfLogin> { inclusive = true }
-                        }
-                    },
                 )
             }
                         }
@@ -841,16 +933,26 @@ fun AppNavHost(
                         .navigationBarsPadding()
                         .padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
-                    GlasmioNavigationBar(
-                        items = glasmioTabs,
-                        selectedKey = selectedTopTab,
-                        onSelected = { tab -> switchTab(tab, alreadySelected = false) },
-                        onReselect = { tab -> switchTab(tab, alreadySelected = true) },
-                        onExpand = {},
-                        compactProgress = navCompactProgress,
-                        compactSize = CompactBottomControlSize,
-                        backdrop = glasmioBackdrop,
-                    )
+                    val navDensity = LocalDensity.current
+                    val cappedNavDensity = remember(navDensity) {
+                        Density(
+                            density = navDensity.density,
+                            fontScale = navDensity.fontScale.coerceAtMost(1.12f),
+                        )
+                    }
+                    // Glasmio 悬浮胶囊底栏内部高度固定，在大字号下仅限制底栏自身字号倍率（正文仍随系统完整放大），防止「今日/课表/工具/我的」被裁切。
+                    CompositionLocalProvider(LocalDensity provides cappedNavDensity) {
+                        GlasmioNavigationBar(
+                            items = glasmioTabs,
+                            selectedKey = selectedTopTab,
+                            onSelected = { tab -> switchTab(tab, alreadySelected = false) },
+                            onReselect = { tab -> switchTab(tab, alreadySelected = true) },
+                            onExpand = {},
+                            compactProgress = navCompactProgress,
+                            compactSize = CompactBottomControlSize,
+                            backdrop = glasmioBackdrop,
+                        )
+                    }
                 }
             },
         )
@@ -860,6 +962,7 @@ fun AppNavHost(
             onAccept = {
                 DisclaimerStore.markAccepted(context)
                 disclaimerAccepted = true
+                onDisclaimerAccepted()
             },
             onDeclineExit = {
                 (context as? Activity)?.finishAffinity()
@@ -875,7 +978,7 @@ fun AppNavHost(
         mountStartupUpdate = true
     }
     if (disclaimerAccepted && mountStartupUpdate) {
-        StartupAnnouncementHost()
+        if (com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) StartupAnnouncementHost()
         StartupUpdateHost()
     }
     GlobalCenterHudHost()

@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.db
 
+import androidx.room.AutoMigration
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -59,6 +61,7 @@ data class SemesterEntity(
     val startDate: String,
     val totalWeeks: Int,
     val isActive: Boolean,
+    @ColumnInfo(defaultValue = "1") val weekStartDay: Int = 1,
 )
 
 @Entity(tableName = "time_tables")
@@ -110,8 +113,8 @@ class ScheduleConverters {
 
 private val mapperJson = Json { ignoreUnknownKeys = true; isLenient = true; encodeDefaults = true }
 
-fun SemesterEntity.toDomain(): Semester = Semester(id, name, term, startDate, totalWeeks, isActive)
-fun Semester.toEntity(): SemesterEntity = SemesterEntity(id, name, term, startDate, totalWeeks, isActive)
+fun SemesterEntity.toDomain(): Semester = Semester(id, name, term, startDate, totalWeeks, isActive, weekStartDay)
+fun Semester.toEntity(): SemesterEntity = SemesterEntity(id, name, term, startDate, totalWeeks, isActive, weekStartDay)
 
 fun TimeTableEntity.toDomain(): TimeTable {
     val slots = runCatching {
@@ -229,6 +232,43 @@ interface ScheduleDao {
     )
     suspend fun semesterCount(): Int
 
+    /**
+     * Reuse only an exact, course-free generated local placeholder; never return hidden semester data.
+     * Inactive matches can only be revived when no raw active row exists.
+     */
+    @Query(
+        """
+        SELECT id FROM semesters AS s
+        WHERE s.name = :name AND s.term = :term AND s.startDate = :startDate
+          AND s.totalWeeks = :totalWeeks AND s.weekStartDay = :weekStartDay
+          AND NOT EXISTS (SELECT 1 FROM courses WHERE semesterId = s.id)
+          AND (s.isActive = 1 OR NOT EXISTS (SELECT 1 FROM semesters WHERE isActive = 1))
+        ORDER BY s.id LIMIT 1
+        """,
+    )
+    suspend fun exactEmptyBootstrapId(
+        name: String, term: Int, startDate: String, totalWeeks: Int, weekStartDay: Int,
+    ): Long?
+
+    @Transaction
+    suspend fun ensureLocalBootstrap(
+        generated: SemesterEntity,
+        defaultTimeTable: TimeTableEntity,
+    ): SemesterEntity {
+        require(generated.id == 0L && generated.isActive && generated.weekStartDay == 1)
+        if (timeTableCount() == 0) upsertTimeTable(defaultTimeTable)
+        activeSemester()?.let { return it }
+        val existing = exactEmptyBootstrapId(
+            generated.name, generated.term, generated.startDate, generated.totalWeeks, generated.weekStartDay,
+        )
+        if (existing != null) {
+            // Exact local placeholder only; never clear another hidden/authored active flag here.
+            activateSemester(existing)
+            return generated.copy(id = existing)
+        }
+        return generated.copy(id = upsertSemester(generated))
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSemester(entity: SemesterEntity): Long
 
@@ -244,6 +284,54 @@ interface ScheduleDao {
         activateSemester(id)
     }
 
+    @Query("SELECT COUNT(*) FROM courses WHERE semesterId = :semesterId")
+    suspend fun countAllCoursesForSemester(semesterId: Long): Int
+
+    @Query("SELECT * FROM semesters WHERE id = :id LIMIT 1")
+    suspend fun semesterByIdNow(id: Long): SemesterEntity?
+
+    @Query("SELECT * FROM time_tables ORDER BY id")
+    suspend fun timeTablesNow(): List<TimeTableEntity>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM semesters AS s WHERE s.id != :officialId AND (
+            s.name != :name OR s.term != :term OR s.startDate != :startDate OR
+            s.totalWeeks != :totalWeeks OR s.weekStartDay != :weekStartDay OR
+            EXISTS (SELECT 1 FROM courses WHERE semesterId = s.id)
+        )
+        """,
+    )
+    suspend fun countNonPlaceholderSemesters(
+        officialId: Long, name: String, term: Int, startDate: String, totalWeeks: Int, weekStartDay: Int,
+    ): Int
+
+    @Query("SELECT COUNT(*) FROM courses WHERE semesterId = :semesterId AND source = :source")
+    suspend fun countSemesterCoursesBySource(semesterId: Long, source: String): Int
+
+    /** Only a pristine generated placeholder may silently give way to a freshly imported official term. */
+    @Transaction
+    suspend fun activateOfficialIfPristineBootstrap(
+        expected: SemesterEntity,
+        official: SemesterEntity,
+        defaultTimeTable: TimeTableEntity,
+    ): Boolean {
+        if (expected.id <= 0L || official.id <= 0L || expected.id == official.id ||
+            official.weekStartDay != 7 || official.name != expected.name || official.term != expected.term ||
+            official.isActive || semesterByIdNow(official.id) != official ||
+            countSemesterCoursesBySource(official.id, Course.SOURCE_ZF) == 0) return false
+        if (!expected.isActive || expected.weekStartDay != 1 || semesterByIdNow(expected.id) != expected) return false
+        val active = activeSemester() ?: return false
+        if (active.copy(id = expected.id) != expected ||
+            countNonPlaceholderSemesters(
+                official.id, expected.name, expected.term, expected.startDate, expected.totalWeeks, expected.weekStartDay,
+            ) != 0) return false
+        val tables = timeTablesNow()
+        if (tables.size != 1 || tables.single().copy(id = 0L) != defaultTimeTable.copy(id = 0L)) return false
+        setActiveSemester(official.id)
+        return true
+    }
+
     @Query("DELETE FROM semesters WHERE id = :id")
     suspend fun deleteSemester(id: Long)
 
@@ -255,6 +343,41 @@ interface ScheduleDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertTimeTable(entity: TimeTableEntity): Long
+
+    /** A portable backup has foreign IDs; never overwrite existing rows with them. */
+    @Transaction
+    suspend fun restorePortableSchedule(
+        semesters: List<SemesterEntity>,
+        tables: List<TimeTableEntity>,
+        courses: List<CourseEntity>,
+    ): Int {
+        val termIds = semesters.map { it.id }.toSet()
+        val tableIds = tables.map { it.id }.toSet()
+        require(termIds.size == semesters.size && termIds.all { it > 0 })
+        require(tableIds.size == tables.size && tableIds.all { it > 0 })
+        require(courses.all { it.semesterId in termIds && (it.timeTableId == 0L || it.timeTableId in tableIds) })
+        val tableMap = linkedMapOf<Long, Long>()
+        for (table in tables) tableMap[table.id] = upsertTimeTable(table.copy(id = 0L))
+        val semesterMap = linkedMapOf<Long, Long>()
+        var active: Long? = null
+        for (semester in semesters) {
+            val newId = upsertSemester(semester.copy(id = 0L, isActive = false))
+            semesterMap[semester.id] = newId
+            if (semester.isActive && active == null) active = newId
+        }
+        val now = System.currentTimeMillis()
+        upsertCourses(courses.map { course ->
+            course.copy(
+                id = 0L,
+                semesterId = semesterMap.getValue(course.semesterId),
+                timeTableId = if (course.timeTableId == 0L) 0L else tableMap.getValue(course.timeTableId),
+                source = course.source.takeIf { it == "manual" || it == "webimport" } ?: "backup",
+                updatedAt = now,
+            )
+        })
+        active?.let { setActiveSemester(it) }
+        return courses.size
+    }
 
     @Query("DELETE FROM time_tables WHERE id = :id")
     suspend fun deleteTimeTable(id: Long)
@@ -325,8 +448,9 @@ interface ScheduleDao {
         TimeTableEntity::class,
         CourseEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
+    autoMigrations = [AutoMigration(from = 2, to = 3)],
 )
 @TypeConverters(ScheduleConverters::class)
 abstract class AppDatabase : RoomDatabase() {

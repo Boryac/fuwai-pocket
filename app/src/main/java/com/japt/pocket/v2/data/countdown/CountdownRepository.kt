@@ -1,15 +1,20 @@
 package com.japt.pocket.v2.data.countdown
 
+import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.notification.ExamReminderSyncPort
 import com.japt.pocket.v2.data.notification.ExamReminderTarget
+import com.japt.pocket.v2.data.zf.ZfExamItem
+import com.japt.pocket.v2.data.zf.zfAccountOwner
 import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.temporal.ChronoUnit
 import java.util.UUID
 import javax.inject.Inject
@@ -51,6 +56,15 @@ data class CampusCountdown(
         get() = (daysRemaining() ?: -1L) < 0L
 }
 
+/** Do not create a guessed alarm or persist imported room/seat information in reminder preferences. */
+internal fun CampusCountdown.examReminderTargetOrNull(): ExamReminderTarget? {
+    if (category != CountdownCategory.EXAM && category != CountdownCategory.CERT) return null
+    if (!isFromServer) return ExamReminderTarget(id, title, date, time, location)
+    if (!sourceKey.startsWith("fuist-zf:")) return null
+    val start = runCatching { LocalTime.parse(time.substringBefore('-').trim()) }.getOrNull() ?: return null
+    return ExamReminderTarget(id, "正方教务考试", date, start.toString(), "请在应用内核对考场")
+}
+
 @Serializable
 data class ServerExamSyncMeta(
     val term: String = "",
@@ -59,6 +73,9 @@ data class ServerExamSyncMeta(
     val matchedByStudentId: Boolean = false,
     val syncedAtMillis: Long = 0L,
     val serverRowCount: Int = 0,
+    val zfOwner: String = "",
+    val zfScopePrefix: String = "",
+    val undatedExams: List<ZfExamItem> = emptyList(),
 )
 
 @Serializable
@@ -66,6 +83,7 @@ data class CountdownSnapshot(
     val items: List<CampusCountdown> = emptyList(),
     val syncMeta: ServerExamSyncMeta? = null,
     val dismissedSourceKeys: Set<String> = emptySet(),
+    val archivedExamItems: List<CampusCountdown> = emptyList(),
 )
 
 data class CountdownPreset(
@@ -82,6 +100,7 @@ data class CountdownPreset(
 @Singleton
 class CountdownRepository @Inject constructor(
     private val cacheStore: EncryptedCacheStore,
+    private val authSession: AuthSessionController,
     private val examReminderSyncPort: ExamReminderSyncPort = ExamReminderSyncPort.NoOp,
 ) {
     // upsert/delete/togglePin 都是“读取整份快照 → 修改 → 写回”。没有串行化时，
@@ -89,9 +108,8 @@ class CountdownRepository @Inject constructor(
     private val writeMutex = Mutex()
 
     fun observeSnapshot(): Flow<CountdownSnapshot> =
-        cacheStore.observe(CACHE_KEY, CountdownSnapshot.serializer()).map { snap ->
-            val raw = snap?.value ?: CountdownSnapshot()
-            raw.copy(items = sortItems(raw.items))
+        cacheStore.observe(CACHE_KEY, CountdownSnapshot.serializer()).combine(authSession.accountInfo) { snap, info ->
+            visibleSnapshot(snap?.value ?: CountdownSnapshot(), zfAccountOwner(info))
         }
 
     fun observeAll(): Flow<List<CampusCountdown>> =
@@ -99,7 +117,22 @@ class CountdownRepository @Inject constructor(
 
     suspend fun currentSnapshot(): CountdownSnapshot {
         val raw = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
-        return raw.copy(items = sortItems(raw.items))
+        return visibleSnapshot(raw, zfAccountOwner(authSession.accountInfo.value))
+    }
+
+    /** Widget copies are built only from a coherent published/live identity after the cache read. */
+    internal suspend fun currentSnapshotForWidget(): CountdownSnapshot {
+        val raw = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val account = authSession.verifiedZfWidgetAccountInfo()
+        return visibleSnapshot(raw, account?.let(::zfAccountOwner))
+    }
+
+    /** Merge portable, manual reminders without replacing authenticated exam state. */
+    suspend fun restoreManualBackup(items: List<CampusCountdown>) = writeMutex.withLock {
+        val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
+        val merged = mergeManualBackup(current, items)
+        cacheStore.put(CACHE_KEY, owner = null, value = merged, serializer = CountdownSnapshot.serializer())
+        syncExamReminders(merged)
     }
 
     suspend fun replaceSnapshot(snapshot: CountdownSnapshot) = writeMutex.withLock {
@@ -110,7 +143,7 @@ class CountdownRepository @Inject constructor(
             value = sorted,
             serializer = CountdownSnapshot.serializer(),
         )
-        syncExamReminders(sorted.items)
+        syncExamReminders(sorted)
     }
 
     suspend fun upsert(item: CampusCountdown) = writeMutex.withLock {
@@ -128,7 +161,7 @@ class CountdownRepository @Inject constructor(
             value = snap.copy(items = next),
             serializer = CountdownSnapshot.serializer(),
         )
-        syncExamReminders(next)
+        syncExamReminders(snap.copy(items = next))
     }
 
     suspend fun delete(id: String) = writeMutex.withLock {
@@ -146,7 +179,7 @@ class CountdownRepository @Inject constructor(
             value = snap.copy(items = nextItems, dismissedSourceKeys = nextDismissed),
             serializer = CountdownSnapshot.serializer(),
         )
-        syncExamReminders(nextItems)
+        syncExamReminders(snap.copy(items = nextItems))
     }
 
     suspend fun togglePin(id: String) = writeMutex.withLock {
@@ -160,33 +193,38 @@ class CountdownRepository @Inject constructor(
         )
     }
 
-    suspend fun applyServerExams(
+    internal suspend fun applyZfExams(
         incoming: List<CampusCountdown>,
         meta: ServerExamSyncMeta,
-        resetUserOverrides: Boolean = false,
+        resetUserOverrides: Boolean,
+        validateSession: () -> Unit,
     ): CountdownSnapshot = writeMutex.withLock {
+        validateSession()
         val current = cacheStore.get(CACHE_KEY, CountdownSnapshot.serializer())?.value ?: CountdownSnapshot()
-        val merged = mergeServerExams(
+        val merged = mergeZfExams(
             current = current,
             incoming = incoming,
             meta = meta,
             resetUserOverrides = resetUserOverrides,
         )
+        validateSession()
         cacheStore.put(
             CACHE_KEY,
             owner = null,
             value = merged,
             serializer = CountdownSnapshot.serializer(),
         )
-        syncExamReminders(merged.items)
-        merged
+        validateSession()
+        syncExamReminders(merged)
+        visibleSnapshot(merged, meta.zfOwner)
     }
 
-    private fun syncExamReminders(items: List<CampusCountdown>) {
-        val targets = items
-            .filter { it.category == CountdownCategory.EXAM || it.category == CountdownCategory.CERT }
-            .map { ExamReminderTarget(it.id, it.title, it.date, it.time, it.location) }
-        runCatching { examReminderSyncPort.reschedule(targets) }
+    private fun syncExamReminders(snapshot: CountdownSnapshot) {
+        val generation = examReminderSyncPort.currentGeneration()
+        val account = authSession.verifiedZfWidgetAccountInfo()
+        val targets = visibleSnapshot(snapshot, account?.let(::zfAccountOwner)).items
+            .mapNotNull { it.examReminderTargetOrNull() }
+        runCatching { examReminderSyncPort.reschedule(targets, generation) }
     }
 
     companion object {
@@ -207,6 +245,57 @@ class CountdownRepository @Inject constructor(
                     .thenBy { it.daysRemaining(today) ?: Long.MAX_VALUE }
                     .thenBy { it.time },
             )
+
+        internal fun mergeManualBackup(current: CountdownSnapshot, incoming: List<CampusCountdown>): CountdownSnapshot {
+            val rows = current.items.toMutableList()
+            val usedIds = (rows.map { it.id } + current.archivedExamItems.map { it.id }).toMutableSet()
+            for (item in incoming.filterNot { it.isFromServer }) {
+                val local = item.copy(userModified = false)
+                if (rows.any { it == local }) continue
+                val id = if (usedIds.add(local.id)) local.id else generateSequence { UUID.randomUUID().toString() }.first { usedIds.add(it) }
+                rows += local.copy(id = id)
+            }
+            return current.copy(items = sortItems(rows))
+        }
+
+        internal fun visibleSnapshot(snapshot: CountdownSnapshot, owner: String?): CountdownSnapshot {
+            val meta = snapshot.syncMeta?.takeIf {
+                owner != null && it.zfOwner == owner && it.zfScopePrefix.isNotEmpty()
+            }
+            return CountdownSnapshot(
+                items = sortItems(snapshot.items.filter {
+                    !it.isFromServer || (meta != null && it.sourceKey.startsWith(meta.zfScopePrefix))
+                }),
+                syncMeta = meta,
+                dismissedSourceKeys = snapshot.dismissedSourceKeys.filterTo(mutableSetOf()) {
+                    meta != null && it.startsWith(meta.zfScopePrefix)
+                },
+            )
+        }
+
+        internal fun mergeZfExams(
+            current: CountdownSnapshot,
+            incoming: List<CampusCountdown>,
+            meta: ServerExamSyncMeta,
+            resetUserOverrides: Boolean = false,
+        ): CountdownSnapshot {
+            val prefix = meta.zfScopePrefix
+            require(meta.zfOwner.isNotBlank() && prefix.isNotBlank())
+            require(incoming.all { it.sourceKey.startsWith(prefix) })
+            val incomingKeys = incoming.mapTo(mutableSetOf()) { it.sourceKey }
+            val allImported = current.archivedExamItems + current.items.filter { it.isFromServer }
+            val sameTable = allImported.filter { it.sourceKey in incomingKeys }.distinctBy { it.sourceKey }
+            val scopedCurrent = CountdownSnapshot(
+                items = current.items.filterNot { it.isFromServer } + sameTable,
+                dismissedSourceKeys = current.dismissedSourceKeys.filterTo(mutableSetOf()) { it.startsWith(prefix) },
+            )
+            val merged = mergeServerExams(scopedCurrent, incoming, meta, resetUserOverrides)
+            return merged.copy(
+                archivedExamItems = allImported.filterNot { it.sourceKey in incomingKeys }.distinctBy { it.sourceKey },
+                dismissedSourceKeys = current.dismissedSourceKeys.filterNot { it.startsWith(prefix) }.toSet() +
+                    merged.dismissedSourceKeys,
+            )
+        }
 
         /**
          * 将服务器下发的考试安排与本地倒计时安全合并：

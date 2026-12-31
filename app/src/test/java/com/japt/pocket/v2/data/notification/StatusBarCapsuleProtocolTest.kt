@@ -37,7 +37,7 @@ class StatusBarCapsuleProtocolTest {
 
     @Test
     fun compactCapsuleTextTrimsWhitespaceAndCapsLength() {
-        assertEquals("吉通", StatusBarCapsuleProtocol.compactCapsuleText("   "))
+        assertEquals("福外口袋", StatusBarCapsuleProtocol.compactCapsuleText("   "))
         assertEquals("10分上课", StatusBarCapsuleProtocol.compactCapsuleText(" 10分上课 \n"))
         assertEquals("12345678", StatusBarCapsuleProtocol.compactCapsuleText("1234567890", 8))
     }

@@ -94,6 +94,68 @@ object ZfResponseChecks {
         else -> false
     }
 
+    /**
+     * For replacement snapshots, require a single complete, explicitly recognized row array.
+     * Never interpret an unrelated array, non-object row or incomplete page as an empty result.
+     */
+    internal fun completeObjectRows(
+        raw: String,
+        label: String,
+        extraRowKeys: Set<String> = emptySet(),
+        allowSchedulePair: Boolean = false,
+    ): ZfRowsResult<List<JsonObject>> {
+        val rowKeys = ROW_CONTAINER_KEYS + extraRowKeys
+        val root = runCatching { com.japt.pocket.v2.core.json.AppJson.Lenient.parseToJsonElement(raw) }.getOrNull()
+        if (root != null) businessFailure(root, hasRows = false)?.let { return ZfRowsResult.Failure(it) }
+        if (root !is JsonObject && root !is JsonArray) {
+            return ZfRowsResult.Failure("$label 响应为空或格式异常")
+        }
+        fun envelopes(node: JsonElement): Sequence<JsonObject> = sequence {
+            if (node is JsonObject) {
+                yield(node)
+                for ((key, child) in node) {
+                    if (key in rowKeys || key in setOf("result", "page", "queryModel")) {
+                        yieldAll(envelopes(child))
+                    }
+                }
+            }
+        }
+        val objects = envelopes(root).toList()
+        for (obj in objects) {
+            val problem = businessFailure(obj, hasRows = false)
+                ?: obj.textOf("message", "msg", "error", "errorMessage")?.takeIf {
+                    isPermissionDeniedMessage(it) || listOf("未登录", "请先登录", "登录失效", "会话失效", "会话超时").any { token -> token in it }
+                }
+            if (problem != null) return ZfRowsResult.Failure(problem)
+        }
+        val containers = if (root is JsonArray) listOf(Triple("", root, null)) else objects.flatMap { obj ->
+            obj.entries.mapNotNull { (key, value) ->
+                (value as? JsonArray)?.takeIf { key in rowKeys }?.let { Triple(key, it, obj) }
+            }
+        }
+        val schedulePair = allowSchedulePair && containers.size == 2 &&
+            containers.map { it.first }.toSet() == setOf("kbList", "sjkList") &&
+            containers[0].third === containers[1].third
+        if (containers.size > 1 && !schedulePair) return ZfRowsResult.Failure("$label 响应存在多个数据列表")
+        val array = if (containers.isEmpty()) null else containers.flatMap { it.second }
+        val count = array?.size ?: 0
+        val totals = objects.flatMap { obj ->
+            TOTAL_KEYS.mapNotNull { (obj[it] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull() }
+        }
+        val pages = objects.flatMap { obj ->
+            listOf("totalPage", "totalPages").mapNotNull { (obj[it] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() }
+        }
+        if (totals.any { it != count.toDouble() } || pages.any { it > 1 || it < 0 }) {
+            return ZfRowsResult.Failure("$label 响应不完整，请稍后重试")
+        }
+        if (array == null) {
+            return if (totalIsZero(root)) ZfRowsResult.Data(emptyList())
+            else ZfRowsResult.Failure("$label 响应缺少数据列表")
+        }
+        if (array.any { it !is JsonObject }) return ZfRowsResult.Failure("$label 数据包含无法识别的记录")
+        return ZfRowsResult.Data(array.filterIsInstance<JsonObject>())
+    }
+
     /** 顶层或嵌套 data 中的总数字段是否为 0（兼容正方分页空结果 `totalPage=0 && (currentResult=0 || items=null)`）。 */
     fun totalIsZero(root: JsonElement): Boolean = when (root) {
         is JsonObject -> {

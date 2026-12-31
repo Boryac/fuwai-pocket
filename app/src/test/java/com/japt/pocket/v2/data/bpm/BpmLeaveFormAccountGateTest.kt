@@ -42,6 +42,7 @@ import java.util.concurrent.TimeUnit
  * loadLeaveForm 的真实加载链路测试：假 OkHttp 传输 + 真实 AuthSessionController / EncryptedCacheStore。
  * 覆盖正常缓存、同账号续登保留缓存、加载期间换号后旧结果不回写。
  */
+@org.junit.Ignore("FUIST does not deploy ly-bpm; PORTAL_BASE is intentionally blank")
 class BpmLeaveFormAccountGateTest {
 
     private class FakeCipher : TextCipher {

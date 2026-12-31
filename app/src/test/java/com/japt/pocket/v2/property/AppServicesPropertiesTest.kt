@@ -886,9 +886,10 @@ class AppServicesPropertiesTest {
             now = Instant.ofEpochMilli(nowMs).atZone(deviceZone),
             horizonDays = 1,
         )
-        val expectedStart = ZonedDateTime.of(2026, 9, 7, 8, 15, 0, 0, campus)
+        // 福外默认作息第 1–2 节：08:25–10:00（与吉职原作息不同）。
+        val expectedStart = ZonedDateTime.of(2026, 9, 7, 8, 25, 0, 0, campus)
             .toInstant().toEpochMilli()
-        val expectedEnd = ZonedDateTime.of(2026, 9, 7, 9, 55, 0, 0, campus)
+        val expectedEnd = ZonedDateTime.of(2026, 9, 7, 10, 0, 0, 0, campus)
             .toInstant().toEpochMilli()
 
         assertEquals(nowMs, snapshot.updatedAtMs)
@@ -903,7 +904,7 @@ class AppServicesPropertiesTest {
         val content = WidgetContentFactory.schedule(snapshot, nowMs = nowMs)
         assertEquals("下一节 · 明天", content.kicker)
         assertEquals("高等数学", content.title)
-        assertEquals("08:15–09:55 · 教学楼 A203", content.meta)
+        assertEquals("08:25–10:00 · 教学楼 A203", content.meta)
         assertTrue(content.footer.contains("2026 秋季学期"))
         assertTrue(content.footer.contains("第1学期"))
     }

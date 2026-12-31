@@ -57,9 +57,25 @@ class GradeRepository @Inject constructor(
         return withContext(Dispatchers.Default) {
             when (val outcome = ZfGradeParser.parseChecked(raw)) {
                 is ZfRowsResult.Failure -> throw AppError.Parse(outcome.message)
-                is ZfRowsResult.Data -> outcome.value
+                is ZfRowsResult.Data -> {
+                    if (outcome.value.any { !ZfGradeParser.matchesRequestedTerm(it, xnm, xqm) }) {
+                        throw AppError.Parse("成绩响应中的学期与所选学期不一致，已保留原缓存。")
+                    }
+                    outcome.value
+                }
             }
         }
+    }
+
+    suspend fun refreshAll(epoch: Long) {
+        if (epoch != authSession.currentZfAccountEpoch()) return
+        val started = System.currentTimeMillis()
+        val grades = fetchGrades("", "")
+        if (grades.isEmpty() || epoch != authSession.currentZfAccountEpoch()) return
+        val plan = ZfGradeSyncPolicy.planAllCaches(grades, started)
+        commitSnapshots(plan, started, epoch) {
+            authSession.currentZfAccountEpoch() == epoch && authSession.accountInfo.value.zfConnected
+        }.getOrThrow()
     }
 
     suspend fun commitSnapshots(

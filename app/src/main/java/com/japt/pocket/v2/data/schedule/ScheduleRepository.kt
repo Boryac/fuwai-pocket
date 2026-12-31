@@ -46,14 +46,10 @@ class ScheduleRepository @Inject constructor(
         dao.observeCourses(semesterId).map { list -> list.map { it.toDomain() } }
 
     suspend fun ensureBootstrap(today: LocalDate = CampusTime.today()): Semester = semesterMutex.withLock {
-        if (dao.timeTableCount() == 0) {
-            dao.upsertTimeTable(ScheduleDefaults.defaultTimeTable().toEntity())
-        }
-        val existing = dao.activeSemester()
-        if (existing != null) return existing.toDomain()
-        val created = ScheduleDefaults.defaultSemester(today)
-        val id = dao.upsertSemester(created.toEntity())
-        created.copy(id = id)
+        dao.ensureLocalBootstrap(
+            generated = ScheduleDefaults.defaultSemester(today).toEntity(),
+            defaultTimeTable = ScheduleDefaults.defaultTimeTable().toEntity(),
+        ).toDomain()
     }
 
     suspend fun saveSemester(semester: Semester): Long = semesterMutex.withLock {
@@ -136,36 +132,10 @@ class ScheduleRepository @Inject constructor(
         timeTables: List<TimeTable>,
         courses: List<Course>,
     ): Int = semesterMutex.withLock {
-        if (timeTables.isNotEmpty()) {
-            timeTables.forEach { table -> dao.upsertTimeTable(table.toEntity()) }
-        }
-        val semesterIdMap = LinkedHashMap<Long, Long>()
-        var activeNewId: Long? = null
-        for (sem in semesters) {
-            val newId = dao.upsertSemester(sem.copy(id = 0L, isActive = false).toEntity())
-            semesterIdMap[sem.id] = newId
-            if (sem.isActive && activeNewId == null) activeNewId = newId
-        }
-        val fallbackSemesterId = activeNewId ?: semesterIdMap.values.firstOrNull() ?: run {
-            val existing = dao.activeSemester()?.id
-            existing ?: dao.upsertSemester(ScheduleDefaults.defaultSemester(CampusTime.today()).toEntity())
-        }
-        activeNewId?.let { dao.setActiveSemester(it) }
-        val now = System.currentTimeMillis()
-        var restored = 0
-        for (course in courses) {
-            val mappedSem = semesterIdMap[course.semesterId] ?: fallbackSemesterId
-            val safeSource = if (course.source == "zf" || course.source.isBlank()) "backup" else course.source
-            dao.upsertCourse(
-                course.copy(
-                    id = 0L,
-                    semesterId = mappedSem,
-                    source = safeSource,
-                    updatedAt = now,
-                ).toEntity(),
-            )
-            restored++
-        }
-        restored
+        dao.restorePortableSchedule(
+            semesters.map { it.toEntity() },
+            timeTables.map { it.toEntity() },
+            courses.map { it.toEntity() },
+        )
     }
 }

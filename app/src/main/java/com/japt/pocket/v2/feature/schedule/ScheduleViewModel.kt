@@ -17,7 +17,6 @@ import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.zf.ZfSyncCoordinator
 import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Course
-import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
 import com.japt.pocket.v2.domain.schedule.Semester
 import com.japt.pocket.v2.domain.schedule.TimeTable
 import com.japt.pocket.v2.domain.schedule.TimeTableResolver
@@ -53,7 +52,7 @@ data class ScheduleUiState(
     val requiresZfLogin: Boolean = false,
 ) {
     val preferredLoginKind: AuthKind
-        get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
+        get() = AuthKind.ZF
 }
 
 private data class SyncState(
@@ -193,11 +192,15 @@ class ScheduleViewModel @Inject constructor(
                     }
                 } else {
                     val calHint = if (res.calendar != null) " · 已校准官方校历" else ""
+                    val activeId = state.value.semester?.id
+                    val switchHint = if (activeId != null && activeId != res.semester.id && res.semester.weekStartDay == 7) {
+                        " · 已同步至周日起算的官方学期，请在课表设置切换学期查看"
+                    } else ""
                     syncState.update {
                         it.copy(
                             syncing = false,
                             selectedWeekOverride = null,
-                            message = "已同步 ${res.courseCount} 门课程$calHint",
+                            message = "已同步 ${res.courseCount} 门课程$calHint$switchHint",
                         )
                     }
                 }
@@ -240,18 +243,6 @@ class ScheduleViewModel @Inject constructor(
         viewModelScope.launch {
             scheduleRepository.saveSemester(semester)
             syncState.update { it.copy(message = "已保存学期设置") }
-        }
-    }
-
-    fun addSummerTimeTable() {
-        viewModelScope.launch {
-            val year = CampusTime.today(clock).year
-            val summer = ScheduleDefaults.summerTimeTable().copy(
-                effectiveFrom = "$year-04-08",
-                effectiveTo = "$year-09-30",
-            )
-            scheduleRepository.saveTimeTable(summer)
-            syncState.update { it.copy(message = "已添加官方夏季作息（下午 14:30）") }
         }
     }
 

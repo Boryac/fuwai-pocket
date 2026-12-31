@@ -31,7 +31,7 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="8dp"
             android:fontFeatureSettings="tnum"
-            android:text="吉通"
+            android:text="福外口袋"
             android:textColor="@color/widget_ios_text_tertiary"
             android:textSize="11sp" />
 
@@ -67,7 +67,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="校园卡余额"
+                android:text="易校园"
                 android:textColor="@color/widget_ios_text_secondary"
                 android:textSize="11sp" />
 
@@ -79,7 +79,7 @@
                 android:ellipsize="end"
                 android:fontFeatureSettings="tnum"
                 android:maxLines="1"
-                android:text="¥86.50"
+                android:text="官方入口"
                 android:textColor="@color/widget_ios_text_primary"
                 android:textSize="17sp"
                 android:textStyle="bold" />
@@ -87,6 +87,7 @@
 
         <LinearLayout
             android:id="@+id/widget_campus_elec_tile"
+            android:visibility="gone"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_marginStart="8dp"
@@ -111,7 +112,7 @@
                 android:ellipsize="end"
                 android:fontFeatureSettings="tnum"
                 android:maxLines="1"
-                android:text="42.5 度"
+                android:text="--"
                 android:textColor="@color/widget_ios_accent"
                 android:textSize="17sp"
                 android:textStyle="bold" />

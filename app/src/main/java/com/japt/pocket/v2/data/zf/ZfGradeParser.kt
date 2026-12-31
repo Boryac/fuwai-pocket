@@ -60,37 +60,24 @@ object ZfGradeParser {
      * 显式空数组或 total=0 才返回 Data(emptyList(), explicitRows=true)。
      */
     fun parseChecked(raw: String): ZfRowsResult<List<ZfGrade>> {
-        if (raw.isBlank()) return ZfRowsResult.Failure("教务返回了空响应，可能登录已失效，请重新登录后重试。")
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
-            ?: return ZfRowsResult.Failure("成绩数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
-        if (root !is JsonObject && root !is JsonArray) {
-            ZfResponseChecks.businessFailure(root, hasRows = false)?.let { return ZfRowsResult.Failure(it) }
-            return ZfRowsResult.Failure("成绩数据格式异常，未更新成绩与缓存。")
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "成绩", extraRowKeys = setOf("cjData"))) {
+            is ZfRowsResult.Failure -> return checked
+            is ZfRowsResult.Data -> checked.value
         }
-        val parsed = runCatching { parseElement(root) }.getOrNull()
-            ?: return ZfRowsResult.Failure("成绩数据解析失败，未更新成绩与缓存。")
-        ZfResponseChecks.businessFailure(root, parsed.isNotEmpty())?.let { return ZfRowsResult.Failure(it) }
-        val explicit = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.totalIsZero(root)
-        if (parsed.isEmpty() && !explicit) {
-            return ZfRowsResult.Failure("教务响应中未找到成绩列表，可能登录已失效或接口变更，已保留原成绩缓存。")
+        if (rows.any { it.textOf(*NAME_KEYS).isNullOrBlank() }) {
+            return ZfRowsResult.Failure("成绩数据包含无法识别的课程记录，已保留原缓存。")
         }
-        // 显式给出了记录却一条都识别不出来（字段改名/错误结构）：不是真实空成绩，不能覆盖旧缓存。
-        if (parsed.isEmpty() && collectRowObjects(root).isNotEmpty()) {
-            return ZfRowsResult.Failure("成绩数据格式异常（未识别到课程字段），已保留原成绩缓存，请稍后重试。")
-        }
-        return ZfRowsResult.Data(parsed, explicitRows = explicit)
+        return ZfRowsResult.Data(rows.mapNotNull(::rowToGrade))
     }
 
-    private fun collectRowObjects(node: JsonElement): List<JsonObject> = when (node) {
-        is JsonArray -> node.filterIsInstance<JsonObject>()
-        is JsonObject -> node.flatMap { (key, value) ->
-            when {
-                key in ZfResponseChecks.ROW_CONTAINER_KEYS && value is JsonArray -> value.filterIsInstance<JsonObject>()
-                value is JsonObject || value is JsonArray -> collectRowObjects(value)
-                else -> emptyList()
-            }
-        }
-        else -> emptyList()
+    internal fun matchesRequestedTerm(grade: ZfGrade, xnm: String, xqm: String): Boolean {
+        if (xnm.isBlank() && xqm.isBlank()) return true
+        val year = xnm.trim().substringBefore('-')
+        val term = normalizeXqm(xqm) ?: return false
+        val rowYear = grade.xnm.trim().substringBefore('-')
+        val rowTerm = normalizeXqm(grade.xqm)
+        return (rowYear.isBlank() || rowYear == year) &&
+            (grade.xqm.isBlank() || rowTerm == term)
     }
 
     /** 统计按课程去重，正常/补考/重修多次记录不重复计入。 */

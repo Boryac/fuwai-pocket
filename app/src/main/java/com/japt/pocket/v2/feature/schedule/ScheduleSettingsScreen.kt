@@ -23,7 +23,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import com.japt.pocket.v2.core.designsystem.HyperSecondaryButton
 import com.japt.pocket.v2.core.designsystem.HyperTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -53,6 +52,10 @@ import com.japt.pocket.v2.data.prefs.CourseColorMode
 import com.japt.pocket.v2.data.prefs.CourseTextMode
 import com.japt.pocket.v2.data.prefs.GridDensity
 import com.japt.pocket.v2.domain.schedule.TimeTable
+import com.japt.pocket.v2.domain.schedule.ScheduleDefaults
+
+internal fun scheduleDisplayTimeTable(current: TimeTable?): TimeTable =
+    current?.takeIf { it.slots.isNotEmpty() } ?: ScheduleDefaults.defaultTimeTable()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -138,15 +141,15 @@ fun ScheduleSettingsScreen(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
-                ExpressiveSectionHeader(title = "本校官方作息时间")
+                ExpressiveSectionHeader(title = "作息时间")
                 BentoCard(modifier = Modifier.fillMaxWidth()) {
-                    val activeTt = state.activeTimeTable
+                    val activeTt = scheduleDisplayTimeTable(state.activeTimeTable)
                     Text(
-                        activeTt?.name ?: "默认作息（08:15 起 10 节）",
+                        if (activeTt.slots == ScheduleDefaults.DEFAULT_SLOTS) "福外作息（11节）" else activeTt.name,
                         style = MaterialTheme.typography.titleSmall,
                     )
                     Spacer(Modifier.height(8.dp))
-                    activeTt?.slots?.forEachIndexed { idx, slot ->
+                    activeTt.slots.forEachIndexed { idx, slot ->
                         if (idx > 0) HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -154,15 +157,6 @@ fun ScheduleSettingsScreen(
                         ) {
                             Text("第 ${slot.index} 节 ${slot.label}".trim(), style = MaterialTheme.typography.bodySmall)
                             Text(slot.rangeText, style = MaterialTheme.typography.bodySmall.tabular())
-                        }
-                    }
-                    if (state.timeTables.none { it.name.contains("夏季") }) {
-                        Spacer(Modifier.height(12.dp))
-                        HyperSecondaryButton(
-                            onClick = viewModel::addSummerTimeTable,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("添加夏季作息（下午 14:30）", maxLines = 1, softWrap = false)
                         }
                     }
                 }

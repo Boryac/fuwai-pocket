@@ -32,6 +32,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import okhttp3.FormBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -53,6 +54,7 @@ class QiekjRepository @Inject constructor(
 ) {
     private val accountEpoch = AtomicLong(0L)
     private val accountMutex = Mutex()
+    private val credentialHttp by lazy { credentialApiClient(http) }
 
     private data class AccountRequest(
         val token: String,
@@ -364,12 +366,14 @@ class QiekjRepository @Inject constructor(
     suspend fun scanAndAddDevice(rawInput: String): QiekjDevice = withContext(Dispatchers.IO) {
         val trimmed = rawInput.trim()
         var parsed = QiekjSigner.parseScanInput(trimmed)
-        if (parsed.loginToken != null) {
-            saveToken(parsed.loginToken)
-            throw AppError.Business("已导入登录 Token，正在同步账号信息")
+        if (parsed.loginToken != null || trimmed.startsWith("qiekj-login:", ignoreCase = true)) {
+            throw AppError.Business("请在账号登录入口导入迁移码，设备扫码不会更换账号")
         }
-        if (!parsed.hasExplicitParams && trimmed.startsWith("http", ignoreCase = true)) {
-            resolveRedirectScanPayload(trimmed)?.let { parsed = it }
+        if (trimmed.startsWith("http", ignoreCase = true)) {
+            if (!QiekjScanOrigin.isAllowed(trimmed)) {
+                throw AppError.Business("不是受支持的胖乖设备链接，请使用官方设备码或 SN")
+            }
+            if (!parsed.hasExplicitParams) resolveRedirectScanPayload(trimmed)?.let { parsed = it }
         }
         if (!parsed.isValidDevice) {
             throw AppError.Business("无法识别胖乖设备二维码或 SN，请核对后重试")
@@ -425,7 +429,7 @@ class QiekjRepository @Inject constructor(
     /** 针对不含显式 NQT/SN 参数的胖乖短链二维码，只读探测最多 2 跳 302 Location 提取设备参数。 */
     private fun resolveRedirectScanPayload(startUrl: String): QiekjSigner.ParsedScan? {
         val noRedirectClient = http.newBuilder().followRedirects(false).followSslRedirects(false).build()
-        var current = startUrl
+        var current = startUrl.toHttpUrlOrNull()?.takeIf(QiekjScanOrigin::isAllowed) ?: return null
         repeat(2) {
             val loc = runCatching {
                 val req = Request.Builder()
@@ -434,15 +438,15 @@ class QiekjRepository @Inject constructor(
                     .get()
                     .build()
                 noRedirectClient.newCall(req).execute().use { resp ->
-                    resp.header("Location")?.trim()
+                    if (resp.isRedirect) resp.header("Location")?.trim() else null
                 }
             }.getOrNull() ?: return null
-            val parsed = QiekjSigner.parseScanInput(loc)
+            // Validate even destinations with directly embedded parameters, before parsing or requesting.
+            val next = QiekjScanOrigin.resolve(current, loc)
+                ?: throw AppError.Business("设备链接跳转到非官方地址，请手动输入设备 SN")
+            val parsed = QiekjSigner.parseScanInput(next.toString())
             if (parsed.hasExplicitParams) return parsed
-            if (!loc.startsWith("http://", ignoreCase = true) && !loc.startsWith("https://", ignoreCase = true)) {
-                return null
-            }
-            current = loc
+            current = next
         }
         return null
     }
@@ -1342,7 +1346,7 @@ class QiekjRepository @Inject constructor(
             .post(body)
 
         val raw = try {
-            http.newCall(reqBuilder.build()).execute().use { r ->
+            credentialHttp.newCall(reqBuilder.build()).execute().use { r ->
                 val txt = r.body?.string().orEmpty()
                 if (!r.isSuccessful) throw AppError.Server(r.code, "胖乖服务返回 HTTP ${r.code}")
                 txt
@@ -1389,6 +1393,22 @@ class QiekjRepository @Inject constructor(
         currentToken() ?: throw AppError.ReLoginRequired("请先登录胖乖账号或导入 Token")
 
     companion object {
+        internal fun credentialApiClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .apply {
+                interceptors().add(0, okhttp3.Interceptor { chain ->
+                    val url = chain.request().url
+                    if (!url.isHttps || url.host != "userapi.qiekj.com" || url.port != 443 ||
+                        url.username.isNotEmpty() || url.password.isNotEmpty()) {
+                        throw IOException("Untrusted Qiekj API destination")
+                    }
+                    chain.proceed(chain.request())
+                })
+            }
+            .build()
+
         private const val SEC_TOKEN = "qiekj_token"
         private const val SEC_ACCOUNT_FP = "qiekj_account_fp_v1"
         private const val CACHE_KEY = "qiekj_dashboard_v1"

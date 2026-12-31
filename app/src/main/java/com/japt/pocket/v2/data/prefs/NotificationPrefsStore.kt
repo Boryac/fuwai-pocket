@@ -27,9 +27,9 @@ enum class NotificationCategory(
     CLASS("class_reminder_v1", "上课提醒", "课前 10 分钟提醒教室与课本"),
     EXAM("exam_reminder_v1", "考试提醒", "近期期末与重要考试倒计时提醒"),
     PARCEL("parcel_reminder_v1", "快递提醒", "待取包裹与取件码变更提醒"),
-    APPROVAL("approval_reminder_v1", "教务与审批", "请假审批进度、办事待办与教务消息"),
+    APPROVAL("approval_reminder_v1", "校内消息与待办", "校内消息与门户待办"),
     CHAT("chat_reminder_v1", "校园聊天", "校园聊天室新消息提醒"),
-    CAMPUS_ALERT("campus_alert_v1", "水电与校园公告", "宿舍低电量预警与重要校内通知"),
+    CAMPUS_ALERT("campus_alert_v1", "校园公告", "重要校内通知与公告"),
     PROMO("promo_notice_v1", "活动与非必要提醒", "校园活动、非紧急资讯推送（默认关闭）"),
 }
 

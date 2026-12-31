@@ -69,10 +69,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+private val school = com.japt.pocket.v2.core.config.SchoolConfig
+
 enum class UnifiedFeedFilter(val labelZh: String) {
     ALL("全部"),
-    NOTICE("教务通知"),
-    APPROVAL("审批与待办"),
+    NOTICE("校内通知"),
+    APPROVAL("待办"),
     EXAM("考试提醒"),
     PARCEL("快递"),
     CAMPUS("水电与报修"),
@@ -129,7 +131,7 @@ class UnifiedInboxViewModel @Inject constructor(
             parcels = runCatching { widgetSnapshotStore.readParcels() }.getOrDefault(ParcelWidgetSnapshot()),
             notificationPrefs = notifPrefs,
             uiPrefs = uiPrefs,
-            chatSignedIn = uiPrefs.chatEnabled && runCatching { chatGateway.currentSession() != null }.getOrDefault(false),
+            chatSignedIn = school.chatEnabled && uiPrefs.chatEnabled && runCatching { chatGateway.currentSession() != null }.getOrDefault(false),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -157,7 +159,7 @@ internal fun buildUnifiedFeed(
     if (local.uiPrefs.campusCardModuleEnabled && prefs.isEnabled(NotificationCategory.CAMPUS_ALERT)) {
         val elec = local.electricity?.latest
         val threshold = local.notificationPrefs.lowElectricityThresholdKwh.toDouble()
-        if (elec != null && elec.remainingKwh < threshold) {
+        if (com.japt.pocket.v2.core.config.SchoolConfig.ENABLE_ELECTRICITY && elec != null && elec.remainingKwh < threshold) {
             val roomName = elec.roomFullName.ifBlank { "已绑定宿舍" }
             val id = "elec_low_${elec.roomFullName.ifBlank { "dorm" }}"
             out += UnifiedFeedItem(
@@ -245,7 +247,7 @@ internal fun buildUnifiedFeed(
     }
 
     // 4. 审批进度与统一待办
-    if (prefs.isEnabled(NotificationCategory.APPROVAL)) {
+    if (centerState.nativeAvailable && prefs.isEnabled(NotificationCategory.APPROVAL)) {
         centerState.snapshot.todos.take(8).forEach { todo ->
             val id = "todo_${todo.id}"
             out += UnifiedFeedItem(
@@ -262,7 +264,7 @@ internal fun buildUnifiedFeed(
                 todoItem = todo,
             )
         }
-        centerState.affairs.take(6).forEach { affair ->
+        if (school.bpmConfigured) centerState.affairs.take(6).forEach { affair ->
             val id = "affair_${affair.id}"
             out += UnifiedFeedItem(
                 id = id,
@@ -281,9 +283,9 @@ internal fun buildUnifiedFeed(
     }
 
     // 5. 校内消息（报修/系统/教务推送）
-    if (prefs.isEnabled(NotificationCategory.APPROVAL) || prefs.isEnabled(NotificationCategory.CAMPUS_ALERT)) {
+    if (centerState.nativeAvailable && (prefs.isEnabled(NotificationCategory.APPROVAL) || prefs.isEnabled(NotificationCategory.CAMPUS_ALERT))) {
         centerState.snapshot.messages.take(10).forEach { msg ->
-            val isRepair = "报修" in msg.title || "后勤" in msg.typeName || "报修" in msg.content
+            val isRepair = school.logisticsConfigured && ("报修" in msg.title || "后勤" in msg.typeName || "报修" in msg.content)
             val id = "pmsg_${msg.id}"
             out += UnifiedFeedItem(
                 id = id,
@@ -324,7 +326,7 @@ internal fun buildUnifiedFeed(
     }
 
     // 7. 校园聊天与后勤报修直达入口（按模块与分类开关控制）
-    if (local.uiPrefs.chatEnabled && prefs.isEnabled(NotificationCategory.CHAT)) {
+    if (school.chatEnabled && local.uiPrefs.chatEnabled && prefs.isEnabled(NotificationCategory.CHAT)) {
         val id = "shortcut_chat"
         out += UnifiedFeedItem(
             id = id,
@@ -351,16 +353,29 @@ internal fun UnifiedInboxPane(
     onOpenNotificationSettings: () -> Unit,
     onOpenPortalMessage: (PortalMessageItem) -> Unit,
     onOpenTodo: (UnifiedTodoItem) -> Unit,
+    onOpenOfficialMessages: () -> Unit,
+    onOpenOfficialTodos: () -> Unit,
+    onCheckRoleReadiness: () -> Unit,
+    onOpenLogin: () -> Unit,
     viewModel: UnifiedInboxViewModel = hiltViewModel(),
 ) {
     val local by viewModel.localSources.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(UnifiedFeedFilter.ALL) }
 
-    val allItems = remember(local, centerState.snapshot, centerState.affairs) {
+    val allItems = remember(local, centerState.snapshot, centerState.affairs, centerState.nativeAvailable) {
         buildUnifiedFeed(local, centerState)
     }
-    val visibleItems = remember(allItems, filter) {
-        if (filter == UnifiedFeedFilter.ALL) allItems else allItems.filter { it.filter == filter }
+    val visibleFilters = UnifiedFeedFilter.entries.filter {
+        when (it) {
+            UnifiedFeedFilter.CAMPUS -> school.ENABLE_ELECTRICITY || school.logisticsConfigured
+            UnifiedFeedFilter.CHAT -> school.chatEnabled
+            UnifiedFeedFilter.APPROVAL -> centerState.nativeAvailable
+            else -> true
+        }
+    }
+    val activeFilter = filter.takeIf { it in visibleFilters } ?: UnifiedFeedFilter.ALL
+    val visibleItems = remember(allItems, activeFilter) {
+        if (activeFilter == UnifiedFeedFilter.ALL) allItems else allItems.filter { it.filter == activeFilter }
     }
     val now = CampusTime.now().toLocalTime()
     val quietNow = NotificationQuietPolicy.isQuietAt(
@@ -424,6 +439,20 @@ internal fun UnifiedInboxPane(
             }
         }
 
+        if (!centerState.nativeAvailable) {
+            item(key = "native_unavailable") {
+                OfficialInboxAvailabilityCard(
+                    state = centerState,
+                    onCheck = onCheckRoleReadiness,
+                    onOpenLogin = onOpenLogin,
+                    onOpenMessages = onOpenOfficialMessages,
+                    onOpenTodos = onOpenOfficialTodos,
+                )
+                Text("综合页仅展示本地提醒与已加载的校园公告。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+            }
+        }
         item(key = "unified_filters") {
             Row(
                 modifier = Modifier
@@ -431,14 +460,14 @@ internal fun UnifiedInboxPane(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                UnifiedFeedFilter.entries.forEach { tab ->
+                visibleFilters.forEach { tab ->
                     val count = if (tab == UnifiedFeedFilter.ALL) {
                         allItems.size
                     } else {
                         allItems.count { it.filter == tab }
                     }
                     FilterChip(
-                        selected = filter == tab,
+                        selected = activeFilter == tab,
                         onClick = { filter = tab },
                         label = {
                             Text(if (count > 0 && tab != UnifiedFeedFilter.ALL) "${tab.labelZh} ($count)" else tab.labelZh)
@@ -453,8 +482,8 @@ internal fun UnifiedInboxPane(
                 Spacer(Modifier.height(16.dp))
                 EmptyStateCard(
                     icon = AppIcons.Notifications,
-                    title = "暂无该分类提醒",
-                    message = "教务通知、审批待办、近期考试、快递取件、水电预警与聊天动态会统一聚合在这里",
+                    title = if (centerState.nativeAvailable) "暂无该分类提醒" else "本地暂无该分类记录",
+                    message = "教务通知、近期考试、快递取件与校内公告会统一聚合在这里",
                     actionLabel = "管理提醒分类",
                     onAction = onOpenNotificationSettings,
                 )

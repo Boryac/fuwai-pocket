@@ -51,6 +51,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -133,21 +134,31 @@ data class GradeUiState(
     val syncHint: String? = null,
     val error: String? = null,
     val requiresZfLogin: Boolean = false,
+    // Only rows accepted from a successful sync in the current account epoch are display-proven.
+    val ownerVerified: Boolean = false,
 ) {
     val preferredLoginKind: AuthKind
-        get() = if (!casConnected && !zfConnected) AuthKind.CAS else AuthKind.ZF
+        get() = AuthKind.ZF
 }
 
 /**
  * 切学期时同步进入“新学期、无派生数据、加载中”的状态。
  * 旧成绩/统计/时间戳必须在同一个更新里清空，不能留给异步缓存读取或网络请求期间展示。
  */
+internal fun GradeUiState.forDisplay(): GradeUiState =
+    if (ownerVerified || grades.isEmpty()) this else copy(
+        grades = emptyList(),
+        stats = GradeStats(),
+        updatedAtMillis = 0L,
+    )
+
 internal fun GradeUiState.beginSemesterSwitch(option: ZfSemesterOption): GradeUiState =
     copy(
         selected = option,
         grades = emptyList(),
         stats = GradeStats(),
         updatedAtMillis = 0L,
+        ownerVerified = false,
         loading = true,
         syncHint = null,
         error = null,
@@ -173,6 +184,7 @@ internal fun GradeUiState.withCachedSemester(
         grades = valid?.snapshot?.grades.orEmpty(),
         stats = valid?.let { ZfGradeParser.stats(it.snapshot.grades) } ?: GradeStats(),
         updatedAtMillis = valid?.updatedAtMillis ?: 0L,
+        ownerVerified = false,
     )
 }
 
@@ -217,6 +229,7 @@ class GradeViewModel @Inject constructor(
                             grades = emptyList(),
                             stats = GradeStats(),
                             updatedAtMillis = 0L,
+                            ownerVerified = false,
                             loading = false,
                             syncHint = null,
                             error = null,
@@ -241,6 +254,7 @@ class GradeViewModel @Inject constructor(
                             grades = snap.grades,
                             stats = ZfGradeParser.stats(snap.grades),
                             updatedAtMillis = latest.updatedAtMillis,
+                            ownerVerified = cur.ownerVerified && cur.selected == opt && cur.grades == snap.grades,
                         )
                     } else {
                         cur.copy(semesters = mergedSemesters)
@@ -412,6 +426,7 @@ class GradeViewModel @Inject constructor(
                             semesters = merged,
                             selected = targetOption,
                             grades = finalGrades,
+                            ownerVerified = true,
                             stats = ZfGradeParser.stats(finalGrades),
                             updatedAtMillis = now,
                         )
@@ -463,6 +478,7 @@ class GradeViewModel @Inject constructor(
                             error = null,
                             selected = hitOption,
                             grades = hitGrades,
+                            ownerVerified = true,
                             stats = ZfGradeParser.stats(hitGrades),
                             updatedAtMillis = now,
                         )
@@ -550,6 +566,7 @@ class GradeViewModel @Inject constructor(
                                 syncHint = null,
                                 error = null,
                                 grades = emptyList(),
+                                ownerVerified = true,
                                 stats = GradeStats(),
                                 updatedAtMillis = now,
                             )
@@ -570,6 +587,7 @@ class GradeViewModel @Inject constructor(
                             syncHint = null,
                             error = null,
                             grades = parsed,
+                            ownerVerified = true,
                             stats = ZfGradeParser.stats(parsed),
                             updatedAtMillis = now,
                         )
@@ -702,7 +720,9 @@ fun GradeScreen(
     onOpenLogin: (AuthKind) -> Unit,
     viewModel: GradeViewModel = hiltViewModel(),
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val rawState by viewModel.state.collectAsStateWithLifecycle()
+    val state = rawState.forDisplay()
+    val withheldCache = rawState.grades.isNotEmpty() && !rawState.ownerVerified
     val haptics = LocalHapticFeedback.current
     val reduceMotion = rememberReduceMotion()
     var keyword by rememberSaveable { mutableStateOf("") }
@@ -729,6 +749,7 @@ fun GradeScreen(
     }
 
     var showSimulator by remember { mutableStateOf(false) }
+    LaunchedEffect(state.grades.isEmpty()) { if (state.grades.isEmpty()) showSimulator = false }
 
     Scaffold(
         containerColor = appScaffoldContainerColor(),
@@ -778,6 +799,17 @@ fun GradeScreen(
                             },
                             label = { Text(opt.shortLabel) },
                         )
+                    }
+                }
+            }
+
+            if (!state.zfConnected && state.grades.isNotEmpty()) {
+                item(key = "grade_offline_cache") {
+                    BentoCard(modifier = Modifier.fillMaxWidth()) {
+                        Text("教务未连接 · 本地缓存", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("仅显示当前账号已确认的历史成绩，连接教务可更新。",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        HyperSecondaryButton(onClick = { onOpenLogin(AuthKind.ZF) }) { Text("连接教务") }
                     }
                 }
             }
@@ -842,10 +874,10 @@ fun GradeScreen(
             if (!state.error.isNullOrBlank()) {
                 item(key = "error") {
                     ErrorStateCard(
-                        title = if (state.requiresZfLogin) "需要连接校园账号" else "自动同步未完成",
+                        title = if (state.requiresZfLogin) "请连接正方教务" else "成绩同步未完成",
                         message = state.error.orEmpty(),
                         primaryLabel = if (state.requiresZfLogin) {
-                            if (!state.casConnected) "一键连接校园账号" else "连接教务自动拉取"
+                            "登录教务"
                         } else {
                             "重新同步"
                         },
@@ -859,14 +891,26 @@ fun GradeScreen(
             if (state.loading && state.grades.isEmpty()) {
                 item(key = "loading_hero") { SkeletonHeroCard() }
                 item(key = "loading_list") { SkeletonListItems(count = 5) }
-            } else if (state.grades.isEmpty()) {
+            } else if (withheldCache && state.error.isNullOrBlank()) {
+                item(key = "unverified_cache") {
+                    EmptyStateCard(
+                        icon = AppIcons.Grade,
+                        title = "本地成绩归属待确认",
+                        message = "暂不显示未确认归属的历史成绩，请连接教务后同步。",
+                        actionLabel = if (state.zfConnected && !state.requiresZfLogin) "同步成绩" else "连接教务",
+                        onAction = {
+                            if (state.zfConnected && !state.requiresZfLogin) viewModel.refresh() else onOpenLogin(AuthKind.ZF)
+                        },
+                    )
+                }
+            } else if (state.grades.isEmpty() && state.error.isNullOrBlank()) {
                 item(key = "empty") {
                     if (!state.zfConnected) {
                         EmptyStateCard(
                             icon = AppIcons.Grade,
                             title = "登录教务查看成绩",
                             message = "登录后同步各学期成绩与绩点",
-                            actionLabel = if (!state.casConnected) "登录校园账号" else "登录教务",
+                            actionLabel = "登录教务",
                             onAction = { onOpenLogin(state.preferredLoginKind) },
                         )
                     } else {
@@ -879,7 +923,7 @@ fun GradeScreen(
                         )
                     }
                 }
-            } else if (visibleGrades.isEmpty()) {
+            } else if (state.grades.isNotEmpty() && visibleGrades.isEmpty()) {
                 item(key = "filter_empty") {
                     EmptyStateCard(
                         icon = AppIcons.Search,
@@ -912,7 +956,7 @@ fun GradeScreen(
         }
     }
 
-    if (showSimulator) {
+    if (showSimulator && state.grades.isNotEmpty()) {
         GpaSimulatorSheet(
             existingGrades = state.grades,
             currentStats = state.stats,

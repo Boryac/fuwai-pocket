@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,7 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import com.japt.pocket.v2.core.designsystem.appTopBarColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +65,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -184,14 +187,18 @@ fun SettingsScreen(
         topBar = {
             TopAppBar(
                 modifier = Modifier.liquidGlassTopBar(),
-                title = { Text("设置", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "设置",
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     AppleGlassBackButton(onBack)
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = appScaffoldContainerColor(),
-                    scrolledContainerColor = appScaffoldContainerColor(),
-                ),
+                colors = appTopBarColors(),
             )
         },
     ) { padding ->
@@ -328,6 +335,7 @@ fun SettingsScreen(
                             )
                         }
                         GlasmioSwitch(
+                            modifier = Modifier.semantics { contentDescription = "减少透明效果" },
                             checked = prefs.reduceTransparency,
                             onCheckedChange = { viewModel.setReduceTransparency(it) },
                         )
@@ -349,6 +357,7 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         GlasmioSwitch(
+                            modifier = Modifier.semantics { contentDescription = "自定义强调色" },
                             checked = prefs.accentEnabled,
                             onCheckedChange = { viewModel.setAccentEnabled(it) },
                         )
@@ -458,6 +467,7 @@ fun SettingsScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable(onClick = onOpenAccountCenter),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -473,7 +483,7 @@ fun SettingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("账号中心", style = MaterialTheme.typography.titleSmall)
                                     Text(
-                                        "统一查看统一认证、教务、完美校园、热水、胖乖与快递连接状态",
+                                        "管理统一认证、教务与生活服务连接状态",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -486,11 +496,15 @@ fun SettingsScreen(
                                 )
                             }
 
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            HorizontalDivider(
+                                thickness = 0.5.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .clickable(onClick = onOpenNotificationSettings),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -596,6 +610,7 @@ fun SettingsScreen(
                                     )
                                 }
                                 GlasmioSwitch(
+                                    modifier = Modifier.semantics { contentDescription = "切回前台自动静默刷新" },
                                     checked = prefs.backgroundSyncEnabled,
                                     onCheckedChange = viewModel::setBackgroundSyncEnabled,
                                 )
@@ -637,6 +652,7 @@ fun SettingsScreen(
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 GlasmioSwitch(
+                                    modifier = Modifier.semantics { contentDescription = "自动保持登录" },
                                     checked = account.autoReloginEnabled,
                                     onCheckedChange = { enabled ->
                                         viewModel.setAutoReloginEnabled(enabled)
@@ -688,7 +704,7 @@ fun SettingsScreen(
             }
 
             // ── 4. 聊天室 ──────────────────────────────────────────────────────
-            item(key = "sec_chat") {
+            if (com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) item(key = "sec_chat") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                     SettingsSectionLabel("聊天室")
                     ChatAccessCard(
@@ -776,16 +792,21 @@ fun SettingsScreen(
                 }
             }
 
-            // ── 7. 最底部：关于吉通 ──────────────────────────────────────────────
+            // ── 7. 最底部：关于福外口袋 ──────────────────────────────────────────────
             item(key = "sec_about") {
                 Column(verticalArrangement = Arrangement.spacedBy(AppSpacing.SectionLabelGap)) {
                     SettingsSectionLabel("关于")
-                    BentoCard(
+                    PrecisionSurface(
                         onClick = onOpenAbout,
+                        shape = MaterialTheme.shapes.large,
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(AppSpacing.CardPadding),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -796,7 +817,7 @@ fun SettingsScreen(
                                 size = 22.dp,
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("关于吉通", style = MaterialTheme.typography.titleSmall)
+                                Text("关于福外口袋", style = MaterialTheme.typography.titleSmall)
                                 Text(
                                     "v${BuildConfig.VERSION_NAME}",
                                     style = MaterialTheme.typography.bodySmall,
@@ -860,7 +881,7 @@ private fun SoftwareUpdateCard(
             )
             Spacer(Modifier.weight(1f))
             Text(
-                text = "启动自动检测",
+                text = if (config.hasGithubRepo) "启动自动检测" else "本机版本",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -868,11 +889,11 @@ private fun SoftwareUpdateCard(
 
         Spacer(Modifier.height(10.dp))
 
-        Row(
+        if (config.hasGithubRepo || config.hasCloudDrive) Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Button(
+            if (config.hasGithubRepo) Button(
                 onClick = onCheckGithub,
                 enabled = !state.checking && state.downloadState !is ApkDownloadState.Downloading,
                 shape = CorporateButtonShape,
@@ -894,7 +915,7 @@ private fun SoftwareUpdateCard(
                 }
             }
 
-            FilledTonalButton(
+            if (config.hasCloudDrive) FilledTonalButton(
                 onClick = onOpenCloudDrive,
                 shape = CorporateButtonShape,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -908,7 +929,7 @@ private fun SoftwareUpdateCard(
 
         val reduceMotion = rememberReduceMotion()
         val code = config.cloudDriveCode.trim()
-        if (code.isNotBlank()) {
+        if (config.hasCloudDrive && code.isNotBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "${config.cloudDriveName}提取码：$code",
@@ -1118,7 +1139,7 @@ private fun SoftwareUpdateCard(
                                                 ) {
                                                     Text("重试下载", maxLines = 1, softWrap = false)
                                                 }
-                                                HyperSecondaryButton(onClick = onOpenCloudDrive) {
+                                                if (config.hasCloudDrive) HyperSecondaryButton(onClick = onOpenCloudDrive) {
                                                     Text("改用网盘", maxLines = 1, softWrap = false)
                                                 }
                                             }

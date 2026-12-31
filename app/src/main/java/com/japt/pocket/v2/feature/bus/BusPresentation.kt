@@ -1,6 +1,8 @@
 package com.japt.pocket.v2.feature.bus
 
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.domain.traffic.BusArrival
+import com.japt.pocket.v2.domain.traffic.BusCity
 import com.japt.pocket.v2.domain.traffic.BusLine
 import com.japt.pocket.v2.domain.traffic.BusVehicle
 import java.time.Instant
@@ -12,6 +14,18 @@ import kotlin.math.ceil
 /** 公交信息仅做展示格式化，不补造官方未提供的 ETA。 */
 internal object BusPresentation {
     private val clockFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.US)
+
+    fun campusGuideUrl(city: BusCity?): String? =
+        SchoolConfig.CAMPUS_TRANSPORT_GUIDE_URL.takeIf {
+            city != null && city.id == SchoolConfig.DEFAULT_CAMPUS_BUS_CITY_ID && city.name == SchoolConfig.DEFAULT_CAMPUS_CITY
+        }
+
+    fun emptySearchExplanation(city: BusCity?): String =
+        if (campusGuideUrl(city) != null) {
+            "车来了未返回匹配线路或站点，长乐等部分区域可能未覆盖。可查阅学校出行指南。"
+        } else {
+            "车来了未返回匹配结果，不代表线路停运。请尝试其他线路名或站名。"
+        }
 
     fun arrivalLabel(arrival: BusArrival, zoneId: ZoneId = ZoneId.systemDefault()): String {
         val eta = when {

@@ -32,6 +32,7 @@ import io.kotest.property.arbitrary.list
 import io.kotest.property.arbitrary.map
 import io.mockk.coEvery
 import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
@@ -79,7 +80,7 @@ class AuthSessionPropertiesTest {
     private fun newController(
         store: TokenStore,
         cas: CasClient = mockk(relaxed = true),
-        zf: ZfAuthClient = mockk(relaxed = true),
+        zf: ZfAuthClient = mockk<ZfAuthClient>(relaxed = true).also { every { it.supportsSecureLogin } returns true },
     ): AuthSessionController = AuthSessionController(
         tokenStore = store,
         casClient = cas,
@@ -471,6 +472,7 @@ class AuthSessionPropertiesTest {
             }
             val cas = mockk<CasClient>(relaxed = true)
             val zf = mockk<ZfAuthClient>(relaxed = true)
+            every { zf.supportsSecureLogin } returns true
             val controller = newController(store, cas = cas, zf = zf)
 
             coroutineScope {
@@ -481,7 +483,7 @@ class AuthSessionPropertiesTest {
                         entered.complete(Unit)
                         gate.await()
                     }
-                    val pending = async { controller.loginZfNative(account, password, null) }
+                    val pending = async { controller.loginZfNative(account, password, null, rememberCredentials = true) }
                     withTimeout(10_000L) { entered.await() }
                     controller.setAutoReloginEnabled(false)
                     gate.complete(ZfLoginOutcome.Success)
@@ -535,6 +537,7 @@ class AuthSessionPropertiesTest {
             val cas = mockk<CasClient>(relaxed = true)
             val zf = mockk<ZfAuthClient>(relaxed = true)
             coEvery { cas.login(any(), any(), any(), any(), any(), any()) } returns CasClient.LoginResult(tgt, null)
+            every { zf.supportsSecureLogin } returns true
             coEvery { zf.loginNative(any(), any(), any()) } returns ZfLoginOutcome.Success
             val controller = newController(store, cas = cas, zf = zf)
 
@@ -581,13 +584,14 @@ class AuthSessionPropertiesTest {
                 zfLoggedIn = false
                 zfAccountHint = normalizedAccount
                 zfSavedPassword = zfPassword
+                zfManualOnly = false
             }
             val cas = mockk<CasClient>(relaxed = true)
             val zf = mockk<ZfAuthClient>(relaxed = true)
-            coEvery { cas.serviceTicket(any(), any(), any()) } returns "ST-prop-silent"
+            every { zf.supportsSecureLogin } returns true
             val entered = CompletableDeferred<Unit>()
             val gate = CompletableDeferred<ZfLoginOutcome>()
-            coEvery { zf.loginWithServiceTicket(any()) } coAnswers {
+            coEvery { zf.loginNative(normalizedAccount, zfPassword, null) } coAnswers {
                 entered.complete(Unit)
                 gate.await()
             }
@@ -665,9 +669,10 @@ class AuthSessionPropertiesTest {
         forAll(Arb.int(0..5_000).map { it.toLong() }) { rawCandidate ->
             val store = TokenStore(InMemorySharedPreferences()).apply { autoReloginEnabled = true }
             val zf = mockk<ZfAuthClient>(relaxed = true)
+            every { zf.supportsSecureLogin } returns true
             coEvery { zf.loginNative(any(), any(), any()) } returns ZfLoginOutcome.Success
             val controller = newController(store, zf = zf)
-            val login = controller.loginZfNative("prop-account", "prop-password", null)
+            val login = controller.loginZfNative("prop-account", "prop-password", null, rememberCredentials = true)
             assertTrue(login is ZfLoginOutcome.Success)
             val currentVersion = controller.zfSessionVersion.value
             assertEquals(1L, currentVersion)

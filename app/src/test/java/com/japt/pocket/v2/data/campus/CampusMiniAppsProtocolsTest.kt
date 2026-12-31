@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.data.campus
 
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.recharge.CampusRechargeLauncher
 import com.japt.pocket.v2.data.hall.ServiceHallParser
 import com.japt.pocket.v2.data.logistics.LogisticsClient
@@ -161,7 +162,7 @@ class CampusMiniAppsProtocolsTest {
         val items = LogisticsParser.parseSecondHandList(tradeJson)
         assertEquals(1, items.size)
         assertEquals("书籍资料", items[0].categoryLabel)
-        assertEquals("https://bx.japt.com.cn/img_upload/2026/a.jpg", items[0].photoUrls[0])
+        assertEquals("${SchoolConfig.BX_IMG_PREFIX}/2026/a.jpg", items[0].photoUrls[0])
     }
 
     @Test
@@ -328,20 +329,32 @@ class CampusMiniAppsProtocolsTest {
     @Test
     fun `swzx client upgrades same-host HTTP redirects to HTTPS without touching other origins`() {
         assertEquals(
-            "https://swzx.japt.com.cn/zyfwgl/",
-            SwzxAppClient.upgradeSwzxHttps("http://swzx.japt.com.cn/zyfwgl/"),
+            "https://swzx.example.edu.cn/zyfwgl/",
+            com.japt.pocket.v2.core.network.CampusUrlPolicy.upgradeHostToHttps(
+                "http://swzx.example.edu.cn/zyfwgl/",
+                "swzx.example.edu.cn",
+            ),
         )
         assertEquals(
-            "https://swzx.japt.com.cn/ydxg/api/test?a=1",
-            SwzxAppClient.upgradeSwzxHttps("HTTP://swzx.japt.com.cn/ydxg/api/test?a=1"),
+            "https://swzx.example.edu.cn/ydxg/api/test?a=1",
+            com.japt.pocket.v2.core.network.CampusUrlPolicy.upgradeHostToHttps(
+                "HTTP://swzx.example.edu.cn/ydxg/api/test?a=1",
+                "swzx.example.edu.cn",
+            ),
         )
         assertEquals(
-            "https://swzx.japt.com.cn/zyfwgl/shiro-cas",
-            SwzxAppClient.upgradeSwzxHttps("https://swzx.japt.com.cn/zyfwgl/shiro-cas"),
+            "https://swzx.example.edu.cn/zyfwgl/shiro-cas",
+            com.japt.pocket.v2.core.network.CampusUrlPolicy.upgradeHostToHttps(
+                "https://swzx.example.edu.cn/zyfwgl/shiro-cas",
+                "swzx.example.edu.cn",
+            ),
         )
         assertEquals(
-            "http://zhjz.japt.com.cn:14106/",
-            SwzxAppClient.upgradeSwzxHttps("http://zhjz.japt.com.cn:14106/"),
+            "http://zhjz.example.edu.cn:14106/",
+            com.japt.pocket.v2.core.network.CampusUrlPolicy.upgradeHostToHttps(
+                "http://zhjz.example.edu.cn:14106/",
+                "swzx.example.edu.cn",
+            ),
         )
     }
 

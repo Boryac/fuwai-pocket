@@ -34,6 +34,56 @@ import org.junit.Test
 
 class ZfSyncCoordinatorOwnershipTest {
 
+    @Test
+    fun examsUseExamPageTermAndOnlyConsumeValidatedCurrentRows() = runTest {
+        val f = Fixture()
+        coEvery { f.zfClient.fetchExamActiveTerm() } returns ("2026" to "3")
+        coEvery { f.zfClient.fetchExams("2026", "3") } returns
+            """{"items":[{"kcmc":"Course","xnm":"2026","xqm":"3"}]}"""
+        var consumed = false
+        f.coordinator.withCurrentExamSchedule { _, year, semester, rows, validate ->
+            validate()
+            assertEquals("2026", year)
+            assertEquals("3", semester)
+            assertEquals("Course", rows.single().courseName)
+            consumed = true
+        }
+        assertTrue(consumed)
+        coVerify(exactly = 0) { f.zfClient.fetchActiveTerm() }
+    }
+
+    @Test
+    fun examsNeverApplyResultsWhenExamTermAuthOrResponseFails() = runTest {
+        val f = Fixture()
+        var writes = 0
+        suspend fun mustFail() {
+            var failed = false
+            try {
+                f.coordinator.withCurrentExamSchedule { _, _, _, _, _ -> writes++ }
+            } catch (_: com.japt.pocket.v2.core.error.AppError) {
+                failed = true
+            }
+            assertTrue(failed)
+            assertEquals(0, writes)
+        }
+        coEvery { f.zfClient.fetchExamActiveTerm() } returns null
+        mustFail()
+        coVerify(exactly = 0) { f.zfClient.fetchExams(any(), any()) }
+        coEvery { f.zfClient.fetchExamActiveTerm() } throws com.japt.pocket.v2.core.error.AppError.ReLoginRequired("synthetic")
+        mustFail()
+        coVerify(exactly = 0) { f.zfClient.fetchExams(any(), any()) }
+        coEvery { f.zfClient.fetchExamActiveTerm() } returns ("2026" to "3")
+        listOf(
+            """{"success":false,"items":[]}""",
+            """{"items":[{"unexpected":"shape"}]}""",
+            """{"items":[{"kcmc":"Course","xnm":"2025","xqm":"3"}]}""",
+            """{"items":[{"kcmc":"Course"}],"totalPage":2}""",
+        ).forEach { body ->
+            coEvery { f.zfClient.fetchExams("2026", "3") } returns body
+            mustFail()
+        }
+    }
+
     private class FakeCipher : TextCipher {
         override fun encrypt(plainText: String): String = "ENC:$plainText"
         override fun decrypt(cipherText: String): String? =
@@ -218,6 +268,9 @@ class ZfSyncCoordinatorOwnershipTest {
         val f = Fixture()
         val ownerA = zfAccountOwner(f.infoFlow.value)!!
         coEvery { f.scheduleDao.countCoursesBySource(Course.SOURCE_ZF) } returns 1
+        every { f.repository.observeCourses(1L) } returns MutableStateFlow(
+            listOf(Course(name = "课程", source = Course.SOURCE_ZF)),
+        )
         f.store.withZfScheduleOwner(ownerA) {
             f.store.put(
                 ownerScopedKey(ZfSyncCoordinator.KEY_CALENDAR, ownerA),
@@ -233,13 +286,13 @@ class ZfSyncCoordinatorOwnershipTest {
             )
         }
         f.coordinator.autoSyncIfEmpty()
-        coVerify(exactly = 0) { f.zfClient.fetchActiveTerm() }
+        coVerify(exactly = 1) { f.zfClient.fetchActiveTerm() }
 
         // owner 标记丢失但旧 ZF 行仍非空：不可跳过。
         f.store.clearOwner(AuthKind.ZF)
         coEvery { f.zfClient.fetchActiveTerm() } returns null
         f.coordinator.autoSyncIfEmpty()
-        coVerify(exactly = 1) { f.zfClient.fetchActiveTerm() }
+        coVerify(exactly = 2) { f.zfClient.fetchActiveTerm() }
 
         // Room 中仍是非空旧数据，但归属是另一个 owner：同样不可跳过。
         val ownerOld = zfAccountOwner(accountInfo("2022000"))!!
@@ -252,7 +305,7 @@ class ZfSyncCoordinatorOwnershipTest {
             )
         }
         f.coordinator.autoSyncIfEmpty()
-        coVerify(exactly = 2) { f.zfClient.fetchActiveTerm() }
+        coVerify(exactly = 3) { f.zfClient.fetchActiveTerm() }
     }
 
 }

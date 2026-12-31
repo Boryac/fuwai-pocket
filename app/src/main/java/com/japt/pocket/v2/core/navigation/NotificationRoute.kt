@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.core.navigation
 
+import com.japt.pocket.v2.core.config.SchoolConfig
+
 /**
  * 通知栏点击直达路由常量：
  * 由 widgets/通知构造层写入 Intent Extra，MainActivity 读取后交由 AppNavHost 精准跳转，
@@ -28,11 +30,11 @@ object NotificationRoute {
         COUNTDOWN -> AppDestination.Countdown
         MESSAGE_CENTER -> AppDestination.MessageCenter
         PARCEL -> AppDestination.Parcel
-        LOGISTICS -> AppDestination.Logistics()
+        LOGISTICS -> if (SchoolConfig.logisticsConfigured) AppDestination.Logistics() else AppDestination.MessageCenter
         NOTICE -> AppDestination.Notice()
-        ELECTRICITY -> AppDestination.Electricity
+        ELECTRICITY -> if (SchoolConfig.wanxiaoElecConfigured) AppDestination.Electricity else AppDestination.MessageCenter
         CAMPUS_CODE -> AppDestination.CampusCode
-        CHAT -> AppDestination.Chat
+        CHAT -> if (SchoolConfig.chatEnabled) AppDestination.Chat else AppDestination.MessageCenter
         NOTIFICATION_SETTINGS -> AppDestination.NotificationSettings
         else -> null
     }

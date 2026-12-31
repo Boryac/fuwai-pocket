@@ -593,16 +593,19 @@ class AcademicSchedulePropertiesTest {
             }
             val plan = ZfSyncPolicy.reconcile(existing, active, target, calendar, LocalDate.of(2026, 8, 20))
 
-            assertFalse(plan.isNew)
-            assertEquals(targetSemester.id, plan.semester.id)
+            val usable = calKind == 1
+            val sundayAnchor = usable && LocalDate.parse(validStart).dayOfWeek == java.time.DayOfWeek.SUNDAY
+            assertEquals(sundayAnchor, plan.isNew)
+            assertEquals(if (sundayAnchor) 0L else targetSemester.id, plan.semester.id)
             assertEquals(targetSemester.name, plan.semester.name)
             assertEquals(targetSemester.term, plan.semester.term)
-            val usable = calKind == 1
             assertEquals(if (usable) validStart else targetSemester.startDate, plan.semester.startDate)
             assertEquals(if (usable) calendarWeeks else targetSemester.totalWeeks, plan.semester.totalWeeks)
-            val expectedActive = scenario == 0 || scenario == 2
+            val expectedActive = !sundayAnchor && (scenario == 0 || scenario == 2)
             assertEquals(expectedActive, plan.semester.isActive)
             assertEquals(plan.semester != targetSemester, plan.changed)
+            assertEquals(if (sundayAnchor) 7 else 1, plan.semester.weekStartDay)
+            assertEquals(1, targetSemester.weekStartDay)
             if (scenario == 1) {
                 assertFalse(plan.semester.isActive)
             }

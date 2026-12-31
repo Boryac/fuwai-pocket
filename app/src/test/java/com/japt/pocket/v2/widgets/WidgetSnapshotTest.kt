@@ -58,20 +58,20 @@ class WidgetSnapshotTest {
         assertEquals("教学楼 A203", first.room)
         assertEquals("1-2", first.sectionLabel)
         assertEquals(
-            ZonedDateTime.of(2026, 9, 7, 8, 15, 0, 0, zone).toInstant().toEpochMilli(),
+            ZonedDateTime.of(2026, 9, 7, 8, 25, 0, 0, zone).toInstant().toEpochMilli(),
             first.startEpochMs,
         )
         assertEquals(
-            ZonedDateTime.of(2026, 9, 7, 9, 55, 0, 0, zone).toInstant().toEpochMilli(),
+            ZonedDateTime.of(2026, 9, 7, 10, 0, 0, 0, zone).toInstant().toEpochMilli(),
             first.endEpochMs,
         )
 
-        // 08:20 时今天 08:15 的开始时间已过，不再作为“下一节”，只留下下周一。
+        // 08:30 时今天 08:25 的开始时间已过，不再作为“下一节”，只留下下周一。
         val later = ScheduleSnapshotBuilder.build(
             semester = semester,
             courses = listOf(math),
             timeTables = listOf(ScheduleDefaults.defaultTimeTable()),
-            now = ZonedDateTime.of(2026, 9, 7, 8, 20, 0, 0, zone),
+            now = ZonedDateTime.of(2026, 9, 7, 8, 30, 0, 0, zone),
             horizonDays = 7,
         )
         assertEquals(1, later.sessions.size)
@@ -117,7 +117,7 @@ class WidgetSnapshotTest {
         )
         assertEquals("下一节 · 今天", today.kicker)
         assertEquals("高等数学", today.title)
-        assertEquals("08:15–09:55 · 教学楼 A203", today.meta)
+        assertEquals("08:25–10:00 · 教学楼 A203", today.meta)
         assertTrue(today.footer.contains("2026 秋季学期"))
 
         val tomorrow = WidgetContentFactory.schedule(
@@ -133,7 +133,7 @@ class WidgetSnapshotTest {
         val content = WidgetContentFactory.schedule(ScheduleWidgetSnapshot(), nowMs = 1L, zone = zone)
         assertEquals("下一节", content.kicker)
         assertEquals("近期暂无课程", content.title)
-        assertEquals("吉通 · 课表小组件", content.footer)
+        assertEquals("福外口袋 · 课表小组件", content.footer)
     }
 
     @Test
@@ -146,16 +146,16 @@ class WidgetSnapshotTest {
             now = utcNow,
             horizonDays = 1,
         )
-        // 校园 08:15 开课 = UTC 00:15；即使用 UTC 的 now 构快照，也不能把课表当成凌晨 08:15 UTC。
+        // 校园 08:25 开课 = UTC 00:25；即使用 UTC 的 now 构快照，也不能把课表当成凌晨 08:25 UTC。
         assertEquals(
-            ZonedDateTime.of(2026, 9, 7, 8, 15, 0, 0, zone).toInstant().toEpochMilli(),
+            ZonedDateTime.of(2026, 9, 7, 8, 25, 0, 0, zone).toInstant().toEpochMilli(),
             snapshot.sessions.single().startEpochMs,
         )
         val content = WidgetContentFactory.schedule(
             snapshot,
             nowMs = utcNow.toInstant().toEpochMilli(),
         )
-        assertEquals("08:15–09:55 · 教学楼 A203", content.meta)
+        assertEquals("08:25–10:00 · 教学楼 A203", content.meta)
         assertEquals("下一节 · 今天", content.kicker)
     }
 

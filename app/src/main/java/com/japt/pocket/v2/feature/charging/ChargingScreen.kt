@@ -425,7 +425,7 @@ fun ChargingScreen(
                         FullState(
                             title = "附近暂时没有找到电站",
                             message = if (state.usingMyLocation) {
-                                "可以回到吉职校园附近，或稍后再试。"
+                                "可以回到福外校园附近，或稍后再试。"
                             } else {
                                 "校园周边暂时没有可展示的闪开电站，可点右上角稍后重试。"
                             },
@@ -1427,7 +1427,7 @@ private fun openStationInMap(context: Context, station: ChargingStation) {
     try {
         context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: ActivityNotFoundException) {
-        val fallback = Uri.parse("https://uri.amap.com/search?keyword=${Uri.encode("吉安 ${station.name}")}")
+        val fallback = Uri.parse("https://uri.amap.com/search?keyword=${Uri.encode("${com.japt.pocket.v2.core.config.SchoolConfig.MAP_SEARCH_CITY} ${station.name}")}")
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, fallback).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: ActivityNotFoundException) {

@@ -83,7 +83,7 @@ class NoticeParserTest {
     fun parseDetailFallsBackToTitleTagInsteadOfFooterWhenNoBodyFound() {
         val html = """
             <html>
-            <head><title>期末考试考场安排公示-吉安职业技术学院教务处</title></head>
+            <head><title>期末考试考场安排公示-福州外语外贸学院教务处</title></head>
             <body>
               <div class="unknown-wrapper"></div>
               <div class="hot-footer">
@@ -103,7 +103,7 @@ class NoticeParserTest {
     fun parseDetailMatchesVNewsContentAndOrisrcImages() {
         val html = """
             <html>
-            <head><title>迎新活动通知-吉安职业技术学院</title></head>
+            <head><title>迎新活动通知-福州外语外贸学院</title></head>
             <body>
               <div class="nav"><h3>井冈山应用科技学校赴吉安桌面说电子商务有限公司开展访企拓岗活动</h3></div>
               <div class="art-header"><h1>迎新活动通知</h1><p>发布日期：2026-09-01</p></div>

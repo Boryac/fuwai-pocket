@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -49,7 +50,11 @@ class ZfScheduleOwnershipCacheTest {
     private class RecordingScheduleDao : ScheduleDao {
         val semesters = linkedMapOf<Long, SemesterEntity>()
         val courses = linkedMapOf<Long, CourseEntity>()
+        val tables = mutableListOf<TimeTableEntity>()
         private var nextSemesterId = 100L
+        var hasOwner = true
+
+        private fun isVisible(sem: SemesterEntity) = hasOwner || courses.values.any { it.semesterId == sem.id && it.source != Course.SOURCE_ZF }
 
         fun seedSemester(id: Long, name: String) {
             semesters[id] = SemesterEntity(id, name, 2, "2025-09-01", 18, isActive = false)
@@ -76,14 +81,34 @@ class ZfScheduleOwnershipCacheTest {
         }
 
         override fun observeSemesters(): Flow<List<SemesterEntity>> =
-            MutableStateFlow(semesters.values.toList())
+            MutableStateFlow(semesters.values.filter(::isVisible))
 
         override fun observeActiveSemester(): Flow<SemesterEntity?> =
-            MutableStateFlow(semesters.values.firstOrNull { it.isActive })
+            MutableStateFlow(semesters.values.filter(::isVisible).minByOrNull { if (it.isActive) it.id else Long.MAX_VALUE }?.takeIf { it.isActive })
 
-        override suspend fun activeSemester(): SemesterEntity? = semesters.values.firstOrNull { it.isActive }
+        override suspend fun activeSemester(): SemesterEntity? = semesters.values.filter { it.isActive && isVisible(it) }.minByOrNull { it.id }
 
-        override suspend fun semesterCount(): Int = semesters.size
+        override suspend fun semesterCount(): Int = semesters.values.count(::isVisible)
+
+        override suspend fun exactEmptyBootstrapId(
+            name: String, term: Int, startDate: String, totalWeeks: Int, weekStartDay: Int,
+        ): Long? = semesters.values.filter {
+            it.name == name && it.term == term && it.startDate == startDate &&
+                it.totalWeeks == totalWeeks && it.weekStartDay == weekStartDay &&
+                courses.values.none { course -> course.semesterId == it.id } &&
+                (it.isActive || semesters.values.none { sem -> sem.isActive })
+        }.minOfOrNull { it.id }
+
+        override suspend fun countNonPlaceholderSemesters(
+            officialId: Long, name: String, term: Int, startDate: String, totalWeeks: Int, weekStartDay: Int,
+        ): Int = semesters.values.count {
+            it.id != officialId && (it.name != name || it.term != term || it.startDate != startDate ||
+                it.totalWeeks != totalWeeks || it.weekStartDay != weekStartDay ||
+                courses.values.any { course -> course.semesterId == it.id })
+        }
+
+        override suspend fun countSemesterCoursesBySource(semesterId: Long, source: String): Int =
+            courses.values.count { it.semesterId == semesterId && it.source == source }
 
         override suspend fun upsertSemester(entity: SemesterEntity): Long {
             val id = if (entity.id > 0L) entity.id else nextSemesterId++
@@ -104,8 +129,16 @@ class ZfScheduleOwnershipCacheTest {
         }
 
         override fun observeTimeTables(): Flow<List<TimeTableEntity>> = MutableStateFlow(emptyList())
-        override suspend fun timeTableCount(): Int = 0
-        override suspend fun upsertTimeTable(entity: TimeTableEntity): Long = entity.id
+        override suspend fun timeTableCount(): Int = tables.size
+        override suspend fun timeTablesNow(): List<TimeTableEntity> = tables.toList()
+        override suspend fun countAllCoursesForSemester(semesterId: Long): Int = courses.values.count { it.semesterId == semesterId }
+        override suspend fun semesterByIdNow(id: Long): SemesterEntity? = semesters[id]
+        override suspend fun upsertTimeTable(entity: TimeTableEntity): Long {
+            val id = if (entity.id > 0L) entity.id else 1000L
+            tables.removeAll { it.id == id }
+            tables += entity.copy(id = id)
+            return id
+        }
         override suspend fun deleteTimeTable(id: Long) = Unit
 
         override fun observeCourses(semesterId: Long): Flow<List<CourseEntity>> =
@@ -139,6 +172,78 @@ class ZfScheduleOwnershipCacheTest {
 
     private val ownerA = "a".repeat(64)
     private val ownerB = "b".repeat(64)
+
+    @Test
+    fun repeatedRepositoryBootstrapBeforeLoginReusesOnlyExactGeneratedEmptyRow() = runTest {
+        val dao = RecordingScheduleDao().also { it.hasOwner = false }
+        val repository = com.japt.pocket.v2.data.schedule.ScheduleRepository(dao)
+        val today = java.time.LocalDate.of(2026, 12, 27)
+        // Hidden prior account metadata must not be returned or rewritten.
+        val hidden = SemesterEntity(90L, "旧学期", 2, "2026-02-21", 19, true, 7)
+        dao.semesters[hidden.id] = hidden
+        val first = repository.ensureBootstrap(today)
+        repeat(20) { assertEquals(first, repository.ensureBootstrap(today)) }
+        assertEquals(2, dao.semesters.size)
+        assertEquals(hidden, dao.semesters[hidden.id])
+        assertEquals(1, dao.tables.size)
+        // Raw matching id was reused privately; normal visible query remains unchanged.
+        assertNull(dao.activeSemester())
+        assertEquals(0, dao.semesterCount())
+        dao.seedCourse(1L, first.id, Course.SOURCE_MANUAL)
+        assertEquals(first.id, repository.ensureBootstrap(today).id)
+        assertEquals(2, dao.semesters.size)
+    }
+
+    @Test
+    fun exactInactiveBootstrapMayBeReusedOnlyWithoutAnyActiveRow() = runTest {
+        val dao = RecordingScheduleDao().also { it.hasOwner = false }
+        val today = java.time.LocalDate.of(2026, 12, 27)
+        val generated = com.japt.pocket.v2.domain.schedule.ScheduleDefaults.defaultSemester(today).copy(id = 7L, isActive = false).toEntity()
+        dao.semesters[generated.id] = generated
+        val repository = com.japt.pocket.v2.data.schedule.ScheduleRepository(dao)
+        assertEquals(7L, repository.ensureBootstrap(today).id)
+        assertEquals(1, dao.semesters.size)
+        assertTrue(dao.semesters.getValue(7L).isActive)
+        assertNull(dao.activeSemester())
+    }
+
+    @Test
+    fun sundayImportMayActivateOnlyPristineEmptyBootstrap() = runTest {
+        val dao = RecordingScheduleDao()
+        val base = com.japt.pocket.v2.domain.schedule.ScheduleDefaults.defaultSemester(
+            java.time.LocalDate.of(2026, 12, 27),
+        ).copy(id = 1L).toEntity()
+        val official = base.copy(id = 2L, startDate = "2026-08-30", totalWeeks = 20, isActive = false, weekStartDay = 7)
+        val table = com.japt.pocket.v2.domain.schedule.ScheduleDefaults.defaultTimeTable().toEntity()
+        dao.semesters[1L] = base
+        dao.semesters[2L] = official
+        dao.tables += table.copy(id = 99L)
+        // Academic-only refresh may have pre-created the target, but activation requires imported rows.
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.seedCourse(2L, 2L, "zf")
+        dao.seedCourse(1L, 1L, "manual")
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.courses.remove(1L)
+        dao.semesters[2L] = official.copy(weekStartDay = 1)
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.semesters[2L] = official
+        dao.tables[0] = table.copy(id = 99L, name = "自定义")
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.tables[0] = table.copy(id = 99L)
+        // Older versions could duplicate empty defaults. Preserve all; allow switch only if every
+        // other row is an exact generated placeholder and no hidden/manual courses exist.
+        dao.semesters[3L] = base.copy(id = 3L)
+        dao.semesters[4L] = base.copy(id = 4L, totalWeeks = 19, isActive = false)
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.semesters[4L] = base.copy(id = 4L, isActive = false)
+        dao.seedCourse(3L, 3L, "manual")
+        assertFalse(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        dao.courses.remove(3L)
+        assertTrue(dao.activateOfficialIfPristineBootstrap(base, official, table))
+        assertEquals(2L, dao.activeSemester()?.id)
+        assertEquals(setOf(1L, 2L, 3L, 4L), dao.semesters.keys.toSet())
+        assertTrue(dao.semesters.values.filter { it.id != 2L }.all { !it.isActive && it.weekStartDay == 1 })
+    }
 
     @Test
     fun legacyUnownedScheduleIsPurgedOnAttachWithoutTouchingManualCourses() = runTest {

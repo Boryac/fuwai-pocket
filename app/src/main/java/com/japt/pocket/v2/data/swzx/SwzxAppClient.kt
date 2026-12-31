@@ -435,7 +435,7 @@ class SwzxAppClient @Inject constructor(
     }
 
     companion object {
-        private const val SWZX_HOST = "swzx.japt.com.cn"
+        private val SWZX_HOST: String get() = SchoolConfig.SWZX_HOST
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val SUCCESS_CODES = setOf(0, 200)

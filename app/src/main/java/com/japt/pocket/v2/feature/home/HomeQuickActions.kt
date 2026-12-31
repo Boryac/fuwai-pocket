@@ -1,5 +1,6 @@
 package com.japt.pocket.v2.feature.home
 
+import com.japt.pocket.v2.core.config.SchoolConfig
 import com.japt.pocket.v2.core.designsystem.AppRadii
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -102,14 +103,15 @@ enum class HomeQuickAction(
     FREE_ROOM("free_room", "空教室", AppIcons.MeetingRoom, AppDestination.FreeRoom),
     GRADES("grades", "查成绩", AppIcons.Grade, AppDestination.Grades),
     LEAVE("leave", "请假", AppIcons.EventNote, AppDestination.Leave(0)),
-    COUNTDOWN("countdown", "倒计时", AppIcons.Timer, AppDestination.Countdown),
+    COUNTDOWN("countdown", "考试倒计时", AppIcons.Timer, AppDestination.Countdown),
     ACADEMIC("academic", "校历选课", AppIcons.CalendarMonthFilled, AppDestination.Academic),
     PARCEL("parcel", "取快递", AppIcons.Parcel, AppDestination.Parcel),
     ELECTRICITY("electricity", "宿舍电费", AppIcons.Bolt, AppDestination.Electricity),
     QZXY_WATER("qzxy_water", "趣智热水", AppIcons.Shower, AppDestination.QzxyWater),
     QIEKJ_LIFE("qiekj_life", "胖乖生活", AppIcons.LocalLaundry, AppDestination.QiekjLife),
-    CAMPUS_CODE("campus_code", "吉职码", AppIcons.QrCode, AppDestination.CampusCode),
-    CAMPUS_CARD("campus_card", "校园卡", AppIcons.AccountBalanceWallet, AppDestination.CampusCard),
+    XIAOYI("xiaoyi", "小依洗衣", AppIcons.LocalLaundry, AppDestination.Xiaoyi),
+    CAMPUS_CODE("campus_code", "福外码", AppIcons.QrCode, AppDestination.YiXiaoyuan),
+    CAMPUS_CARD("campus_card", "校园卡", AppIcons.AccountBalanceWallet, AppDestination.YiXiaoyuan),
     LOGISTICS_REPAIR("logistics_repair", "后勤报修", AppIcons.Build, AppDestination.Logistics(0)),
     LOGISTICS_LOST("logistics_lost", "失物二手", AppIcons.Storefront, AppDestination.Logistics(2)),
     LIBRARY("library", "图书馆", AppIcons.MenuBook, AppDestination.Library),
@@ -130,6 +132,7 @@ private fun HomeQuickAction.ios3dIconStyle(): Pair<String, Pair<androidx.compose
     HomeQuickAction.ELECTRICITY -> "bolt.fill" to Ios3dGradients.Amber
     HomeQuickAction.QZXY_WATER -> "drop.fill" to Ios3dGradients.Cyan
     HomeQuickAction.QIEKJ_LIFE -> "water.waves" to Ios3dGradients.Teal
+    HomeQuickAction.XIAOYI -> "water.waves" to Ios3dGradients.Cyan
     HomeQuickAction.CAMPUS_CODE -> "qrcode" to Ios3dGradients.Cyan
     HomeQuickAction.CAMPUS_CARD -> "creditcard.fill" to Ios3dGradients.Blue
     HomeQuickAction.LOGISTICS_REPAIR -> "wrench.and.screwdriver.fill" to Ios3dGradients.Blue
@@ -148,16 +151,16 @@ object HomeQuickActions {
     const val DEFAULT_COLUMNS = 4
     const val SLOT_COUNT = ROW_COUNT * DEFAULT_COLUMNS
 
-    /** 第一排保留原有四个入口，第二排放日常高频功能；旧版只保存过四项时自动补齐后四项。 */
+    /** 已保存的自定义排序优先，缺少的入口按默认顺序补齐。 */
     val default: List<HomeQuickAction> = listOf(
-        HomeQuickAction.FREE_ROOM,
         HomeQuickAction.GRADES,
-        HomeQuickAction.LEAVE,
         HomeQuickAction.COUNTDOWN,
-        HomeQuickAction.PARCEL,
-        HomeQuickAction.ELECTRICITY,
         HomeQuickAction.CAMPUS_CARD,
         HomeQuickAction.LIBRARY,
+        HomeQuickAction.FREE_ROOM,
+        HomeQuickAction.NOTICE,
+        HomeQuickAction.PARCEL,
+        HomeQuickAction.XIAOYI,
     )
 
     /**
@@ -165,21 +168,44 @@ object HomeQuickActions {
      * 保留仍有效的顺序，并用默认入口补齐空位，而不是整组回退。
      */
     fun normalize(input: List<HomeQuickAction>): List<HomeQuickAction> {
+        val allowed = enabledActions.toSet()
         val result = ArrayList<HomeQuickAction>(SLOT_COUNT)
         for (item in input) {
             if (result.size >= SLOT_COUNT) break
-            if (item !in result) result += item
+            if (item in allowed && item !in result) result += item
         }
         for (item in default) {
+            if (result.size >= SLOT_COUNT) break
+            if (item in allowed && item !in result) result += item
+        }
+        for (item in enabledActions) {
             if (result.size >= SLOT_COUNT) break
             if (item !in result) result += item
         }
         return result
     }
 
+    val enabledActions: List<HomeQuickAction>
+        get() = HomeQuickAction.entries.filter { action ->
+            when (action) {
+                HomeQuickAction.ELECTRICITY -> SchoolConfig.ENABLE_ELECTRICITY
+                HomeQuickAction.QZXY_WATER -> SchoolConfig.ENABLE_QZXY
+                HomeQuickAction.LEAVE -> SchoolConfig.bpmConfigured
+                HomeQuickAction.LOGISTICS_REPAIR,
+                HomeQuickAction.LOGISTICS_LOST,
+                -> SchoolConfig.logisticsConfigured
+                HomeQuickAction.VOLUNTEER -> SchoolConfig.swzxConfigured
+                HomeQuickAction.CAMPUS_CODE -> false
+                HomeQuickAction.CAMPUS_CARD -> SchoolConfig.ENABLE_CAMPUS_CARD
+                HomeQuickAction.XIAOYI -> SchoolConfig.ENABLE_XIAOYI
+                HomeQuickAction.QIEKJ_LIFE -> SchoolConfig.ENABLE_QIEKJ
+                else -> true
+            }
+        }
+
     fun decode(raw: String?): List<HomeQuickAction> {
-        if (raw.isNullOrBlank()) return default
-        val byKey = HomeQuickAction.entries.associateBy { it.key }
+        if (raw.isNullOrBlank()) return normalize(emptyList())
+        val byKey = enabledActions.associateBy { it.key }
         return normalize(raw.split(',').mapNotNull { byKey[it.trim()] })
     }
 
@@ -196,6 +222,7 @@ object HomeQuickActions {
         replacement: HomeQuickAction,
     ): List<HomeQuickAction> {
         val normalized = normalize(current)
+        if (replacement !in enabledActions) return normalized
         if (index !in normalized.indices) return normalized
         val existingIndex = normalized.indexOf(replacement)
         if (existingIndex == index) return normalized
@@ -702,7 +729,7 @@ private fun QuickActionPickerSheet(
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 items(
-                    items = HomeQuickAction.entries,
+                    items = HomeQuickActions.enabledActions,
                     key = { it.key },
                 ) { action ->
                     val isCurrent = current.getOrNull(replacingIndex) == action

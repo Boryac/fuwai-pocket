@@ -38,6 +38,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,7 @@ import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.data.backup.AppBackupExport
 import com.japt.pocket.v2.data.backup.AppBackupImportResult
 import com.japt.pocket.v2.data.backup.AppBackupRepository
+import com.japt.pocket.v2.data.backup.AppBackupCodec
 import com.japt.pocket.v2.data.prefs.AppCacheRepository
 import com.japt.pocket.v2.data.prefs.UiPrefs
 import com.japt.pocket.v2.data.prefs.UiPrefsStore
@@ -204,7 +207,7 @@ fun PrivacySecurityScreen(
             val result = withContext(Dispatchers.IO) {
                 try {
                     val raw = context.contentResolver.openInputStream(uri)?.use {
-                        it.bufferedReader(Charsets.UTF_8).readText()
+                        AppBackupCodec.readBounded(it)
                     } ?: error("无法读取备份文件")
                     Result.success(viewModel.importBackup(raw))
                 } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -373,11 +376,12 @@ fun PrivacySecurityScreen(
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                             PrivacySwitchRow(
-                                title = "启用「校园卡与水电」模块",
-                                subtitle = "关闭后隐藏首页余额/电费条与工具页对应入口",
+                                title = "启用「校园卡」模块",
+                                subtitle = "关闭后隐藏校园卡余额与工具页对应入口",
                                 checked = prefs.campusCardModuleEnabled,
                                 onCheckedChange = viewModel::setCampusCardModuleEnabled,
                             )
+                            if (com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -396,6 +400,7 @@ fun PrivacySecurityScreen(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                            }
                             }
                         }
                     }
@@ -436,7 +441,7 @@ fun PrivacySecurityScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                             ActionRow(
                                 title = "导出关键数据备份",
-                                subtitle = "导出课表、考试倒计时与偏好设置（JSON，不含任何账密与 Cookie）",
+                                subtitle = "导出课表、手动倒计时和偏好（明文 JSON，含个人日程，请妥善保管）",
                                 buttonLabel = "导出",
                                 enabled = true,
                                 onClick = {
@@ -455,7 +460,7 @@ fun PrivacySecurityScreen(
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                             ActionRow(
                                 title = "从备份文件恢复",
-                                subtitle = "换机或重装后可一键恢复离线课表、考试倒计时与提醒设置",
+                                subtitle = "合并离线课表和手动倒计时，恢复偏好；不覆盖官方考试记录",
                                 buttonLabel = "导入",
                                 enabled = true,
                                 onClick = {
@@ -501,9 +506,9 @@ fun PrivacySecurityScreen(
                             if (showPrivacyPolicy) {
                                 Text(
                                     text = buildString {
-                                        appendLine("1. 零第三方追踪：吉通不采集设备 IMEI、通讯录、相册或广告标识符，不向任何广告/统计平台上传行为数据。")
-                                        appendLine("2. 本地硬件加密：学号、密码、Cookie 与离线业务快照全部使用 Android Keystore AES-256-GCM 加密保存在应用私有沙盒中，且已禁用 Android 云端自动备份（allowBackup=false）。")
-                                        appendLine("3. 权限最小化：通知权限用于课前提醒；相机权限仅在扫码时申请；定位/蓝牙仅在使用闪开充电或趣智蓝牙热水时按需申请。")
+                                        appendLine("1. 零第三方追踪：福外口袋不采集设备 IMEI、通讯录、相册或广告标识符，不向任何广告/统计平台上传行为数据。")
+                                        appendLine("2. 本地存储边界：保存的登录凭据与令牌使用 EncryptedSharedPreferences（基于 Android Keystore AES-256-GCM）加密存储；离线课表与业务缓存保存在应用私有沙盒（Room/DataStore）中，并非全部字段均做硬件级加密。已禁用 Android 云端自动备份（allowBackup=false）。")
+                                        appendLine("3. 权限最小化：通知权限用于课前提醒；相机权限仅在扫码时申请；不申请定位或蓝牙权限。")
                                         append("4. 随时可删：您可在本页随时清除密码、导出备份或一键清空全部本机数据。")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
@@ -532,10 +537,11 @@ fun PrivacySecurityScreen(
                             if (showApiDisclosure) {
                                 Text(
                                     text = buildString {
-                                        appendLine("• 校园官方服务：直连吉安职业技术学院统一认证（auth.japt.com.cn）、智慧门户、正方教务、图书馆、后勤与团委系统，账密不经中转。")
-                                        appendLine("• 校园生活服务：完美校园（校园卡/宿舍电费）、趣智校园（蓝牙热水）、胖乖生活（扫码设备）、闪开充电，仅在您主动使用对应模块时连接。")
+                                        appendLine("• 校园官方服务：直连福州外语外贸学院统一认证（portal.fzfu.edu.cn/cas）与智慧门户（cas.fzfu.edu.cn），账密不经中转。因教务域名（jw.fzfu.edu.cn）暂仅支持 HTTP，本应用默认拦截向明文 HTTP 发送密码、票据与会话 Cookie。")
+                                        appendLine("• 校园生活服务：易校园（校付宝外部入口）、小依洗衣与胖乖生活（扫码设备），仅在您主动打开对应模块时访问。")
                                         appendLine("• 交通与快递：12306 铁路查询、城市公交查询及拼多多/淘宝/京东/顺丰快递取件均使用独立会话（第三方快递登录验证按需使用隔离 WebView 授权页），与校园账号严格隔离。")
-                                        append("• 可选扩展服务：校园聊天室与期末考表自动同步使用固定 TLS 证书校验的独立 HTTPS 服务，仅在您主动开启聊天或同步考表时访问。")
+                                        appendLine("• 考试安排：从学校正方教务查询本人考表，不经过聊天室或第三方考表服务器。")
+                                        if (com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled) append("• 校园聊天室：仅在主动开启后访问独立 HTTPS 服务，并校验固定 TLS 证书。")
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -553,7 +559,7 @@ fun PrivacySecurityScreen(
             onDismissRequest = { showWipeDialog = false },
             title = { Text("彻底清空本机数据？") },
             text = {
-                Text("将退出统一身份认证、教务与聊天会话，并清除所有加密凭据与离线快照（本地课表与倒计时如需保留，请先导出备份）。")
+                Text("将退出统一身份认证、教务、聊天与本机小依洗衣会话，并清除加密凭据与离线快照（本地课表与倒计时如需保留，请先导出备份）。")
             },
             confirmButton = {
                 TextButton(
@@ -651,7 +657,7 @@ private fun PrivacySwitchRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, onCheckedChange = onCheckedChange, modifier = Modifier.semantics { contentDescription = title })
     }
 }
 

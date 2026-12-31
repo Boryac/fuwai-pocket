@@ -36,6 +36,7 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -71,8 +72,8 @@ class NoticeRepository @Inject constructor(
      * 公告请求量很小，禁用连接复用、按需新建连接更稳定；保留外层 IPv4 优先与瞬时故障重试。
      */
     private val client: OkHttpClient = newNoticeHttpClient(http)
-    // 图片请求手动校验每一跳重定向，避免允许的学校主机把请求带到任意目标。
-    private val imageClient: OkHttpClient = client.newBuilder()
+    // 网页和图片逐跳检查目标，避免学校主机把请求带到任意外站。
+    private val noRedirectClient: OkHttpClient = client.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
@@ -144,9 +145,9 @@ class NoticeRepository @Inject constructor(
     }
 
     suspend fun fetchDetail(url: String): NoticeDetail {
-        val html = getHtml(url)
+        val (effectiveUrl, html) = getHtml(url)
         val detail = withContext(Dispatchers.Default) {
-            NoticeParser.parseDetail(html, url)
+            NoticeParser.parseDetail(html, effectiveUrl)
         }
         if (detail.rejectedReason.isNotBlank()) {
             throw AppError.Parse("返回内容不是公告正文（${detail.rejectedReason}），请稍后重试或改用浏览器打开原文")
@@ -190,7 +191,7 @@ class NoticeRepository @Inject constructor(
                 .get()
                 .build()
             var next: HttpUrl? = null
-            val bytes = imageClient.newCall(request).execute().use { response ->
+            val bytes = noRedirectClient.newCall(request).execute().use { response ->
                 if (response.isRedirect) {
                     val location = response.header("Location") ?: return@use null
                     val resolved = target.resolve(location) ?: return@use null
@@ -216,8 +217,11 @@ class NoticeRepository @Inject constructor(
         val body = response.body ?: return null
         val contentType = body.contentType() ?: return null
         if (!contentType.type.equals("image", ignoreCase = true)) return null
-        val declaredLength = body.contentLength()
-        if (declaredLength > MAX_NOTICE_IMAGE_BYTES) return null
+        return readBoundedBytes(body, MAX_NOTICE_IMAGE_BYTES)
+    }
+
+    private suspend fun readBoundedBytes(body: ResponseBody, limit: Long): ByteArray? {
+        if (body.contentLength() > limit) return null
 
         val out = ByteArrayOutputStream(8 * 1024)
         val buffer = ByteArray(8 * 1024)
@@ -226,22 +230,21 @@ class NoticeRepository @Inject constructor(
         while (true) {
             currentCoroutineContext().ensureActive()
             // chunked/gzip 的 contentLength 为 -1：每次最多读到“上限 + 1”，超限立即放弃且不整包缓存。
-            val remaining = MAX_NOTICE_IMAGE_BYTES - total
+            val remaining = limit - total
             val maxToRead = minOf(buffer.size.toLong(), remaining + 1L).toInt()
             val read = source.read(buffer, 0, maxToRead)
             currentCoroutineContext().ensureActive()
             if (read == -1) break
             if (read == 0) continue
             total += read
-            if (total > MAX_NOTICE_IMAGE_BYTES) return null
+            if (total > limit) return null
             out.write(buffer, 0, read)
         }
         return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     /**
-     * 调用学校官网（www.japt.com.cn）实时全站搜索引擎 JSON 接口（免登录，约 80ms 响应），
-     * 可直接检索数千条官网历史通知、文件、招聘与公示。
+     * 仅在当前学校配置了官网搜索接口时启用，未配置时由列表提供本地筛选。
      */
     suspend fun searchOfficialSite(
         keyword: String,
@@ -252,6 +255,7 @@ class NoticeRepository @Inject constructor(
         if (q.isEmpty()) {
             return@withContext OfficialSearchPage("", emptyList(), 0, 0, false)
         }
+        if (SchoolConfig.OFFICIAL_SEARCH_URL.isBlank()) throw AppError.Parse("学校官网未提供全站搜索，请筛选当前栏目")
         val payload = buildJsonObject {
             put("aliasName", "article_data,open_data")
             put("keyWord", q)
@@ -303,45 +307,63 @@ class NoticeRepository @Inject constructor(
     }
 
     private suspend fun fetchPage(url: String, channel: NoticeChannel): NoticePage {
-        val html = getHtml(url)
-        val page = NoticeParser.parseList(html, url, channel)
+        val (effectiveUrl, html) = getHtml(url)
+        val page = NoticeParser.parseList(html, effectiveUrl, channel)
         if (page.isEmpty) throw AppError.Parse("该栏目页暂未能解析出公告列表")
         return page
     }
 
-    private suspend fun getHtml(url: String): String = withContext(Dispatchers.IO) {
-        val resp = try {
-            client.newCall(Request.Builder().url(url).get().build()).execute()
-        } catch (e: IOException) {
-            throw AppError.Network("连接学校官网失败：${TransportFailure.userReason(e)}", e)
+    private suspend fun getHtml(url: String): Pair<String, String> = withContext(Dispatchers.IO) {
+        var target = url.toHttpUrlOrNull() ?: throw AppError.Parse("公告地址无效")
+        repeat(MAX_NOTICE_REDIRECTS + 1) {
+            currentCoroutineContext().ensureActive()
+            if (!target.isHttps || !isNoticeSchoolHost(target.host)) {
+                throw AppError.Parse("该公告须在学校官网查看")
+            }
+            try {
+                noRedirectClient.newCall(Request.Builder().url(target).get().build()).execute().use { r ->
+                    if (r.isRedirect) {
+                        target = r.header("Location")?.let(target::resolve) ?: throw AppError.Parse("公告跳转地址无效")
+                    } else {
+                        if (!r.isSuccessful) throw AppError.Parse("官网返回 HTTP ${r.code}")
+                        val body = r.body ?: throw AppError.Parse("官网返回空响应")
+                        val mime = body.contentType()
+                        if (mime != null && !(mime.type == "text" && mime.subtype == "html") &&
+                            !(mime.type == "application" && mime.subtype == "xhtml+xml")) {
+                            throw AppError.Parse("公告返回了非 HTML 内容")
+                        }
+                        val bytes = readBoundedBytes(body, MAX_NOTICE_HTML_BYTES)
+                            ?: throw AppError.Parse("公告响应为空或超过 4MB 上限")
+                        return@withContext target.toString() to decode(bytes, r.header("Content-Type"))
+                    }
+                }
+            } catch (e: IOException) {
+                throw AppError.Network("连接学校官网失败：${TransportFailure.userReason(e)}", e)
+            }
         }
-        resp.use { r ->
-            val bytes = r.body?.bytes() ?: ByteArray(0)
-            if (!r.isSuccessful) throw AppError.Parse("官网返回 HTTP ${r.code}")
-            if (bytes.isEmpty()) throw AppError.Parse("官网返回空响应")
-            decode(bytes, r.header("Content-Type"))
-        }
+        throw AppError.Parse("公告跳转次数过多")
     }
 
-    private fun listKey(channelId: String) = "notice_list_$channelId"
-
     companion object {
-        internal const val KEY_READ_IDS = "notice_read_ids"
+        // 原学校缓存继续留在数据库中，但不能作为福外公告/已读状态显示。
+        internal fun listKey(channelId: String) = "notice_fuist_v1_list_$channelId"
+        internal const val KEY_READ_IDS = "notice_fuist_v1_read_ids"
         internal const val MAX_NOTICE_IMAGE_BYTES = 16L * 1024 * 1024
+        internal const val MAX_NOTICE_HTML_BYTES = 4L * 1024 * 1024
         private const val MAX_NOTICE_IMAGE_REDIRECTS = 3
-        private const val NOTICE_IMAGE_ROOT_DOMAIN = "japt.com.cn"
+        private const val MAX_NOTICE_REDIRECTS = 3
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val searchJson = AppJson.Lenient
 
         /**
-         * 公告正文图片只来自学校官网同域。允许 http/https（官网老文章会写死 http 图片地址），
+         * 公告正文图片只来自学校官网同域（fzfu.edu.cn / fzfu.com）。允许 http/https，
          * 但拒绝任何校外主机、IP 字面量、伪造后缀域名以及非 http(s) 协议。
          */
         internal fun isAllowedNoticeImageUrl(url: HttpUrl): Boolean {
             val scheme = url.scheme.lowercase()
             if (scheme != "http" && scheme != "https") return false
             val host = url.host.lowercase()
-            return host == NOTICE_IMAGE_ROOT_DOMAIN || host.endsWith(".$NOTICE_IMAGE_ROOT_DOMAIN")
+            return isNoticeSchoolHost(host)
         }
 
         internal fun parseOfficialSearchResponse(

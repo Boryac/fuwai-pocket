@@ -111,10 +111,13 @@ data class Semester(
     val startDate: String = "",
     val totalWeeks: Int = 18,
     val isActive: Boolean = false,
+    // ISO weekday of teaching-week anchor. Older/manual semesters remain Monday.
+    val weekStartDay: Int = 1,
 ) {
     val start: LocalDate? get() = TimeTable.parseDate(startDate)
     val labelOfTerm: String get() = if (term in 1..3) "第${term}学期" else ""
-    val label: String get() = listOf(name, labelOfTerm).filter { it.isNotBlank() }.joinToString(" ")
+    val label: String get() = listOf(name, labelOfTerm, if (weekStartDay == 7) "周日起算" else "")
+        .filter { it.isNotBlank() }.joinToString(" ")
 
     companion object {
         fun termFromXqmBit(bit: Int): Int = when (bit) {

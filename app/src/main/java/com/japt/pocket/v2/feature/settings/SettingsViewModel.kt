@@ -73,14 +73,25 @@ sealed interface ChatSettingsEvent {
 }
 
 @HiltViewModel
-class SettingsViewModel @Inject constructor(
+class SettingsViewModel internal constructor(
     private val uiPrefsStore: UiPrefsStore,
     private val authSession: AuthSessionController,
     private val appCacheRepository: AppCacheRepository,
     private val updateRepository: AppUpdateRepository,
     private val homeLayoutEditCoordinator: HomeLayoutEditCoordinator,
     private val chatRepository: ChatGateway,
+    private val chatAvailable: Boolean,
 ) : ViewModel() {
+    @Inject constructor(
+        uiPrefsStore: UiPrefsStore,
+        authSession: AuthSessionController,
+        appCacheRepository: AppCacheRepository,
+        updateRepository: AppUpdateRepository,
+        homeLayoutEditCoordinator: HomeLayoutEditCoordinator,
+        chatRepository: ChatGateway,
+    ) : this(uiPrefsStore, authSession, appCacheRepository, updateRepository,
+        homeLayoutEditCoordinator, chatRepository, com.japt.pocket.v2.core.config.SchoolConfig.chatEnabled)
+
 
     val uiPrefs: StateFlow<UiPrefs> = uiPrefsStore.flow.stateIn(
         scope = viewModelScope,
@@ -106,7 +117,7 @@ class SettingsViewModel @Inject constructor(
     private val updateCheckInFlight = AtomicBoolean(false)
     private val _chatState = MutableStateFlow(
         ChatSettingsUiState(
-            studentId = authenticatedStudentId(accountInfo.value),
+            studentId = if (chatAvailable) authenticatedStudentId(accountInfo.value) else "",
             signedIn = false,
         ),
     )
@@ -118,7 +129,7 @@ class SettingsViewModel @Inject constructor(
     private var chatRequestGeneration = 0L
 
     init {
-        viewModelScope.launch {
+        if (chatAvailable) viewModelScope.launch {
             var lastStudentId: String? = null
             accountInfo.collectLatest { info ->
                 val studentId = authenticatedStudentId(info)
@@ -192,6 +203,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 申请、审批、黑名单和设备绑定是否可进入均由服务端判定；客户端只展示结果。 */
     fun refreshChatStatus() {
+        if (!chatAvailable) return
         val current = _chatState.value
         if (current.busy || current.checking) return
         val studentId = current.studentId.trim()
@@ -228,6 +240,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun applyChat() {
+        if (!chatAvailable) return
         val current = _chatState.value
         if (current.busy) return
         val studentId = current.studentId.trim()
@@ -263,6 +276,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 点击进入时才向服务端换取会话，未审批、黑名单或设备不匹配都不会拿到 token。 */
     fun enterChat() {
+        if (!chatAvailable) return
         val current = _chatState.value
         if (current.busy) return
         val studentId = current.studentId.trim()
@@ -291,6 +305,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 仅清除本机会话；审批资格保留，下次进入仍由服务端校验审批和黑名单。 */
     fun leaveChat() {
+        if (!chatAvailable) return
         if (_chatState.value.busy) return
         val generation = ++chatRequestGeneration
         _chatState.update { it.copy(busy = true, error = null) }
@@ -312,6 +327,7 @@ class SettingsViewModel @Inject constructor(
 
     /** 二次确认后永久删除聊天账号；黑名单与审核记录由服务端保留。 */
     fun deleteChatAccount() {
+        if (!chatAvailable) return
         val current = _chatState.value
         if (current.busy) return
         val studentId = authenticatedStudentId(accountInfo.value)

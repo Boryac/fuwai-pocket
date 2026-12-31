@@ -1,5 +1,7 @@
 package com.japt.pocket.v2.data.message
 
+import android.util.Log
+import com.japt.pocket.v2.BuildConfig
 import com.japt.pocket.v2.core.error.AppError
 import com.japt.pocket.v2.core.json.JsonTree
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
@@ -8,12 +10,18 @@ import com.japt.pocket.v2.data.db.CachedSnapshot
 import com.japt.pocket.v2.data.db.EncryptedCacheStore
 import com.japt.pocket.v2.data.hall.ServiceHallParser
 import com.japt.pocket.v2.data.portal.PortalClient
+import com.japt.pocket.v2.data.portal.FuistPortalRole
+import com.japt.pocket.v2.data.portal.parseFuistPortalRole
+import com.japt.pocket.v2.data.portal.portalResponseShape
 import com.japt.pocket.v2.data.auth.AuthSessionController
 import com.japt.pocket.v2.domain.auth.AuthKind
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import com.japt.pocket.v2.core.config.SchoolConfig
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -29,21 +37,73 @@ import javax.inject.Singleton
  * 智慧门户校内消息（`api/uppmessage/message/...`）与统一待办（`api/uppcard/unifiedtodo/...`）仓库。
  */
 @Singleton
-class MessageCenterRepository @Inject constructor(
+class MessageCenterRepository internal constructor(
     private val portalClient: PortalClient,
     private val cacheStore: EncryptedCacheStore,
     private val authSession: AuthSessionController,
+    private val nativeAvailable: Boolean,
 ) {
+    @Inject constructor(portalClient: PortalClient, cacheStore: EncryptedCacheStore, authSession: AuthSessionController) :
+        this(portalClient, cacheStore, authSession, SchoolConfig.PORTAL_BASE.isNotBlank())
+
+    private fun requireNative() {
+        if (!nativeAvailable) throw AppError.NotConfigured("校内消息接口尚未适配，请前往学校官方门户")
+    }
     private val cacheMutex = Mutex()
 
     fun observeSnapshot(): Flow<CachedSnapshot<MessageCenterSnapshot>?> =
-        cacheStore.observe(CACHE_KEY, MessageCenterSnapshot.serializer())
+        if (nativeAvailable) cacheStore.observe(CACHE_KEY, MessageCenterSnapshot.serializer()) else flowOf(null)
 
-    suspend fun refresh(): MessageCenterRefreshResult = coroutineScope {
+    /** Only called by explicit user action. Does not read content or mutate remote read status. */
+    suspend fun checkFuistRoleReadiness(): FuistMessageReadiness {
+        val result = withTimeoutOrNull(27_000L) { readFuistRoleMenu()?.second }
+            ?: FuistMessageReadiness(message = "暂无法确认当前角色的消息/待办入口，请前往学校官网")
+        if (BuildConfig.DEBUG) Log.d("FuistMessageReadiness", "verified=${result.verified} messages=${result.messageMenuEnabled} todos=${result.todoMenuEnabled}")
+        return result
+    }
+
+    private suspend fun readFuistRoleMenu(): Pair<FuistPortalRole, FuistMessageReadiness>? {
+        if (SchoolConfig.PORTAL_HOST != "cas.fzfu.edu.cn" || !authSession.isConnected(AuthKind.CAS)) return null
+        val epoch = authSession.currentCasAccountEpoch()
+        fun checkEpoch() { if (epoch != authSession.currentCasAccountEpoch() || !authSession.isConnected(AuthKind.CAS)) throw CancellationException("CAS 账号已变化") }
+        return try {
+            val basic = portalClient.get("/api/basic/info")
+            checkEpoch()
+            val role = basic.takeIf { it.success && it.httpCode == 200 }?.data?.let(::parseFuistPortalRole) ?: return null
+            val menu = portalClient.get("/api/commonInfo/menuByRole", mapOf("mbid" to role.userType, "jsdm" to role.jsdm))
+            checkEpoch()
+            val readiness = menu.takeIf { it.success && it.httpCode == 200 }?.data?.let(::parseFuistMessageMenu) ?: return null
+            role to readiness
+        } catch (ce: CancellationException) { throw ce }
+        catch (_: Exception) { null }
+    }
+
+    /** Debug-only manual proof, never automatically invoked and never returns message/task values. */
+    internal suspend fun probeFuistTodoReadOnlyForDebug(): Boolean {
+        if (!BuildConfig.DEBUG) return false
+        val epoch = authSession.currentCasAccountEpoch()
+        return withTimeoutOrNull(40_000L) {
+            val (role, readiness) = readFuistRoleMenu() ?: return@withTimeoutOrNull false
+            if (!readiness.verified || !readiness.todoMenuEnabled || epoch != authSession.currentCasAccountEpoch()) return@withTimeoutOrNull false
+            val result = portalClient.get("/api/xxzx2.0/todo/queryList", mapOf("jsdm" to role.jsdm, "currentPage" to "1", "pageSize" to "1", "sxmc" to "", "dqjd" to "", "hasmobile" to ""))
+            if (epoch != authSession.currentCasAccountEpoch() || !authSession.isConnected(AuthKind.CAS)) return@withTimeoutOrNull false
+            Log.d("FuistMessageReadiness", "todo-query http=${result.httpCode} ${result.data?.let(::portalResponseShape) ?: "no-data"}")
+            result.success && result.httpCode == 200 && (result.data as? JsonObject)?.get("items") is JsonArray
+        } ?: false
+    }
+
+    suspend fun refresh(): MessageCenterRefreshResult =
+        refresh(includeAffairCounts = com.japt.pocket.v2.core.config.SchoolConfig.bpmConfigured)
+
+    internal suspend fun refresh(includeAffairCounts: Boolean): MessageCenterRefreshResult = coroutineScope {
+        if (!nativeAvailable) {
+            val unavailable = AppError.NotConfigured("校内消息接口尚未适配，请前往学校官方门户")
+            return@coroutineScope MessageCenterRefreshResult(snapshot = null, messagesError = unavailable, todosError = unavailable, countsError = unavailable)
+        }
         val epoch = authSession.currentCasAccountEpoch()
         val msgTask = async { captureOutcome { fetchMessages() } }
         val todoTask = async { captureOutcome { fetchUnifiedTodos() } }
-        val countTask = async { captureOutcome { fetchAffairCounts() } }
+        val countTask = async { if (includeAffairCounts) captureOutcome { fetchAffairCounts() } else Result.failure(AppError.NotConfigured("事务审批未适配")) }
         val messages = msgTask.await()
         val todos = todoTask.await()
         val counts = countTask.await()
@@ -68,6 +128,7 @@ class MessageCenterRepository @Inject constructor(
     }
 
     suspend fun fetchMessageDetail(item: PortalMessageItem): PortalMessageItem {
+        requireNative()
         val epoch = authSession.currentCasAccountEpoch()
         val env = portalClient.get("api/uppmessage/message/queryMessageDetail/${item.id}")
         if (env.statusCode == PortalClient.RELOGIN_CODE) {
@@ -85,6 +146,7 @@ class MessageCenterRepository @Inject constructor(
     }
 
     suspend fun markAllMessagesRead(): String {
+        requireNative()
         val epoch = authSession.currentCasAccountEpoch()
         // 与门户消息中心“全部已读”请求一致：messageTypeId 为空表示全部类型。
         val env = portalClient.post(
@@ -108,6 +170,7 @@ class MessageCenterRepository @Inject constructor(
     }
 
     suspend fun markTodoRead(itemId: String) {
+        requireNative()
         if (itemId.isBlank()) return
         val epoch = authSession.currentCasAccountEpoch()
         val env = portalClient.get(

@@ -5,6 +5,8 @@ import com.japt.pocket.v2.data.notification.BackgroundPollPort
 import com.japt.pocket.v2.data.notification.WaitingParcelSnapshot
 import com.japt.pocket.v2.data.widget.ParcelWidgetPublisher
 import com.japt.pocket.v2.data.widget.ParcelWidgetSnapshot
+import com.japt.pocket.v2.data.widget.WidgetSessionState
+import com.japt.pocket.v2.data.widget.freshItems
 import com.japt.pocket.v2.data.widget.WidgetSnapshotStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -24,10 +26,10 @@ class ParcelWidgetSync @Inject constructor(
 ) : ParcelWidgetPublisher {
     override fun currentGeneration(): Long = snapshotStore.currentGeneration()
 
-    override fun publish(snapshot: ParcelWidgetSnapshot, expectedGeneration: Long) {
+    override fun publish(snapshot: ParcelWidgetSnapshot, expectedGeneration: Long) = WidgetSessionState.withLock {
         if (snapshotStore.saveParcelsIfCurrent(snapshot, expectedGeneration)) {
             ParcelWidgetProvider.updateAll(context)
-            val waiting = snapshot.items
+            val waiting = snapshot.freshItems(System.currentTimeMillis())
                 .filter { !it.inTransit }
                 .map {
                     WaitingParcelSnapshot(
@@ -38,5 +40,6 @@ class ParcelWidgetSync @Inject constructor(
                 }
             runCatching { backgroundPollPort.evaluateParcelSnapshotNow(waiting) }
         }
+        Unit
     }
 }

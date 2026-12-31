@@ -4,6 +4,7 @@ import com.japt.pocket.v2.core.json.JsonTree
 import com.japt.pocket.v2.core.json.JsonTree.hasAny
 import com.japt.pocket.v2.core.json.JsonTree.textOf
 import com.japt.pocket.v2.domain.schedule.WeekCalculator
+import com.japt.pocket.v2.core.time.CampusTime
 import kotlinx.serialization.Serializable
 import com.japt.pocket.v2.core.json.AppJson
 import kotlinx.serialization.json.JsonArray
@@ -22,7 +23,9 @@ data class ZfCalendarInfo(
     val endDate: String = "",
     val totalWeeks: Int = 18,
     val classDates: List<String> = emptyList(),
+    val sourceUrl: String = "",
 ) {
+    val weekStartDay: Int get() = if (startLocalDate()?.dayOfWeek == java.time.DayOfWeek.SUNDAY) 7 else 1
     val termLabel: String
         get() {
             val year = xnm.toIntOrNull()
@@ -39,21 +42,24 @@ data class ZfCalendarInfo(
     fun startLocalDate(): LocalDate? = runCatching { LocalDate.parse(startDate) }.getOrNull()
     fun endLocalDate(): LocalDate? = runCatching { LocalDate.parse(endDate) }.getOrNull()
 
-    fun currentWeek(today: LocalDate = LocalDate.now()): Int {
+    fun currentWeek(today: LocalDate = CampusTime.today()): Int {
         val start = startLocalDate() ?: return 1
-        val offset = (ChronoUnit.WEEKS.between(WeekCalculator.mondayOf(start), WeekCalculator.mondayOf(today)) + 1).toInt()
+        val offset = (ChronoUnit.WEEKS.between(calendarWeekStart(start), today) + 1).toInt()
         return offset.coerceIn(1, totalWeeks.coerceAtLeast(1))
     }
 
-    fun daysUntilEnd(today: LocalDate = LocalDate.now()): Long? {
+    private fun calendarWeekStart(start: LocalDate): LocalDate =
+        if (start.dayOfWeek == java.time.DayOfWeek.SUNDAY) start else WeekCalculator.mondayOf(start)
+
+    fun daysUntilEnd(today: LocalDate = CampusTime.today()): Long? {
         val end = endLocalDate() ?: return null
         return ChronoUnit.DAYS.between(today, end)
     }
 
     fun weekDateRange(week: Int): Pair<LocalDate, LocalDate>? {
         val start = startLocalDate() ?: return null
-        val monday = WeekCalculator.mondayOf(start).plusWeeks((week - 1).toLong())
-        return monday to monday.plusDays(6)
+        val first = calendarWeekStart(start).plusWeeks((week - 1).toLong())
+        return first to first.plusDays(6)
     }
 }
 
@@ -134,39 +140,8 @@ data class ZfRoomFilterOptions(
     val buildings: List<ZfRoomOption> = DEFAULT_BUILDINGS,
 ) {
     companion object {
-        val DEFAULT_CAMPUSES: List<ZfRoomOption> = listOf(
-            ZfRoomOption("", "全部校区"),
-            ZfRoomOption("01", "本部校区"),
-            ZfRoomOption("02", "井冈山校区"),
-        )
-
-        val DEFAULT_BUILDINGS: List<ZfRoomOption> = listOf(
-            ZfRoomOption("", "全部楼宇"),
-            ZfRoomOption("07", "一号教学楼"),
-            ZfRoomOption("08", "二号教学楼"),
-            ZfRoomOption("09", "三号教学楼"),
-            ZfRoomOption("10", "四号教学楼"),
-            ZfRoomOption("01", "实训楼一"),
-            ZfRoomOption("02", "实训楼2"),
-            ZfRoomOption("03", "实训楼3"),
-            ZfRoomOption("04", "实训楼4"),
-            ZfRoomOption("05", "实训楼5"),
-            ZfRoomOption("06", "实训楼6"),
-            ZfRoomOption("21", "公共实训基地"),
-            ZfRoomOption("22", "公共实训基地教学楼"),
-            ZfRoomOption("24", "基地综合楼"),
-            ZfRoomOption("25", "木林森一号楼"),
-            ZfRoomOption("26", "木林森二号楼"),
-            ZfRoomOption("27", "木林森三号楼"),
-            ZfRoomOption("18", "艺术中心大楼"),
-            ZfRoomOption("20", "创意创业园"),
-            ZfRoomOption("23", "绘本馆"),
-            ZfRoomOption("30", "艺校舞蹈楼"),
-            ZfRoomOption("32", "四号实训楼"),
-            ZfRoomOption("28", "场外场地"),
-            ZfRoomOption("99", "LED生产实训中心"),
-            ZfRoomOption("98", "合力泰泰和科技园"),
-        )
+        val DEFAULT_CAMPUSES: List<ZfRoomOption> = listOf(ZfRoomOption("", "全部校区"))
+        val DEFAULT_BUILDINGS: List<ZfRoomOption> = listOf(ZfRoomOption("", "全部楼栋"))
     }
 }
 
@@ -180,6 +155,39 @@ data class ZfRoomFilterOptions(
 object ZfAcademicParser {
 
     private val json = AppJson.Lenient
+
+    // School-published 2026–2027 calendar (two official images, verified week grid).
+    // This is baseline week metadata only, not live teaching exceptions or personal timetable.
+    const val FUIST_PUBLIC_CALENDAR_URL = "https://www.fzfu.com/jwc/info/1084/5556.htm"
+
+    fun publicFuistCalendar(xnm: String, xqm: String): ZfCalendarInfo? {
+        if (xnm.trim().substringBefore('-') != "2026") return null
+        return when (ZfGradeParser.normalizeXqm(xqm)) {
+            "3" -> ZfCalendarInfo("2026", "3", "2026-08-30", "2027-01-16", 20, sourceUrl = FUIST_PUBLIC_CALENDAR_URL)
+            "12" -> ZfCalendarInfo("2026", "12", "2027-02-21", "2027-07-03", 19, sourceUrl = FUIST_PUBLIC_CALENDAR_URL)
+            else -> null
+        }
+    }
+
+    /** Only an interval published and checked against the school calendar is displayed offline. */
+    fun publicFuistCalendarForDate(today: LocalDate = CampusTime.today()): ZfCalendarInfo? =
+        listOfNotNull(publicFuistCalendar("2026", "3"), publicFuistCalendar("2026", "12"))
+            .firstOrNull { cal ->
+                val start = cal.startLocalDate()
+                val end = cal.endLocalDate()
+                start != null && end != null && today in start..end
+            }
+
+    internal fun resolveFuistCalendar(xnm: String, xqm: String, live: ZfCalendarInfo?): ZfCalendarInfo? {
+        val baseline = publicFuistCalendar(xnm, xqm) ?: return live
+        // Protected response may add precise teaching days only if its calendar bounds agree.
+        val acceptedDates = live?.takeIf {
+            it.xnm.trim().substringBefore('-') == baseline.xnm &&
+                ZfGradeParser.normalizeXqm(it.xqm) == baseline.xqm &&
+                it.startDate == baseline.startDate && it.endDate == baseline.endDate
+        }?.classDates.orEmpty()
+        return baseline.copy(classDates = acceptedDates)
+    }
 
     fun parseSelectedTermFromHtml(html: String): Pair<String, String>? {
         val xnm = extractSelectedOption(html, "xnm")
@@ -197,34 +205,36 @@ object ZfAcademicParser {
         val start = extractHiddenInput(html, "ksrq") ?: return null
         val end = extractHiddenInput(html, "jsrq").orEmpty()
         val startDate = runCatching { LocalDate.parse(start) }.getOrNull() ?: return null
-        val endDate = runCatching { LocalDate.parse(end) }.getOrNull()
-        val weeks = if (endDate != null && !endDate.isBefore(startDate)) {
-            val w = ChronoUnit.WEEKS.between(
-                WeekCalculator.mondayOf(startDate),
-                WeekCalculator.mondayOf(endDate),
-            ).toInt() + 1
-            w.coerceIn(1, 30)
-        } else {
-            18
-        }
+        val endDate = runCatching { LocalDate.parse(end) }.getOrNull() ?: return null
+        if (endDate.isBefore(startDate)) return null
+        val sundayStart = startDate.dayOfWeek == java.time.DayOfWeek.SUNDAY
+        val anchor = if (sundayStart) startDate else WeekCalculator.mondayOf(startDate)
+        val weeks = ChronoUnit.WEEKS.between(anchor, endDate).toInt() + 1
+        if (weeks !in 1..30) return null
         val classDates = Regex("""skrq\.push\(\s*['"](\d{4}-\d{2}-\d{2})['"]\s*\)""")
             .findAll(html)
             .map { it.groupValues[1] }
+            .filter { raw -> runCatching { LocalDate.parse(raw) }.getOrNull()?.let { it in startDate..endDate } == true }
             .distinct()
             .sorted()
             .toList()
 
-        val inferredXnm = xnm.ifBlank {
-            if (startDate.monthValue >= 8) startDate.year.toString() else (startDate.year - 1).toString()
+        // The requested term is a constraint, never evidence about the returned calendar.
+        val selected = parseSelectedTermFromHtml(html)
+        val inferred = when (startDate.monthValue) {
+            in 8..12 -> startDate.year.toString() to "3"
+            in 1..6 -> (startDate.year - 1).toString() to "12"
+            else -> null // Summer term cannot be inferred without an explicit selected semester.
         }
-        val inferredXqm = ZfGradeParser.normalizeXqm(xqm) ?: if (xqm.isBlank()) {
-            if (startDate.monthValue in 2..7) "12" else "3"
-        } else {
-            xqm.trim()
-        }
+        val actual = selected ?: inferred ?: return null
+        val actualYear = actual.first
+        val actualTerm = actual.second
+        if (actualTerm != "16" && inferred != actual) return null
+        if (xnm.isNotBlank() && xnm.trim().substringBefore('-') != actualYear) return null
+        if (xqm.isNotBlank() && ZfGradeParser.normalizeXqm(xqm) != actualTerm) return null
         return ZfCalendarInfo(
-            xnm = inferredXnm,
-            xqm = inferredXqm,
+            xnm = actualYear,
+            xqm = actualTerm,
             startDate = start,
             endDate = end,
             totalWeeks = weeks,
@@ -277,67 +287,31 @@ object ZfAcademicParser {
     }
 
     fun parseRoomOptionsHtml(html: String): ZfRoomFilterOptions {
-        val rawCampuses = parseSelectOptions(html, "xqh_id")
-            .filter { it.code.isNotBlank() }
-        val campuses = if (rawCampuses.isNotEmpty()) {
-            listOf(ZfRoomOption("", "全部校区")) + rawCampuses
-        } else {
-            ZfRoomFilterOptions.DEFAULT_CAMPUSES
-        }
-
-        val rawBuildings = parseSelectOptions(html, "lh")
-            .filter { it.code.isNotBlank() && it.code != "wlh" }
-        val buildings = if (rawBuildings.isNotEmpty()) {
-            val priority = mapOf("07" to 1, "08" to 2, "09" to 3, "10" to 4, "01" to 5, "02" to 6, "03" to 7, "04" to 8, "05" to 9, "06" to 10, "21" to 11, "22" to 12)
-            val sorted = rawBuildings.sortedWith(compareBy<ZfRoomOption> { priority[it.code] ?: 99 }.thenBy { it.label })
-            listOf(ZfRoomOption("", "全部楼宇")) + sorted
-        } else {
-            ZfRoomFilterOptions.DEFAULT_BUILDINGS
-        }
-        return ZfRoomFilterOptions(campuses = campuses, buildings = buildings)
+        val campuses = parseSelectOptions(html, "xqh_id")
+            .filter { it.code.isNotBlank() && it.label.isNotBlank() }.distinctBy { it.code }
+        val buildings = parseSelectOptions(html, "lh")
+            .filter { it.code.isNotBlank() && it.code != "wlh" && it.label.isNotBlank() }.distinctBy { it.code }
+        return ZfRoomFilterOptions(
+            campuses = ZfRoomFilterOptions.DEFAULT_CAMPUSES + campuses,
+            buildings = ZfRoomFilterOptions.DEFAULT_BUILDINGS + buildings,
+        )
     }
 
     private val ENROLLED_KEYS = arrayOf("kcmc", "KCMC")
     private val EVAL_KEYS = arrayOf("kcmc", "jxb_id", "pjzt", "kcmc_name")
     private val WARNING_KEYS = arrayOf("yjlxmc", "yjyy", "yjnr", "tjsj", "xnm", "yjyy")
 
-    private fun checkedRoot(raw: String, label: String): ZfRowsResult<Pair<JsonElement, Boolean>> {
-        if (raw.isBlank()) return ZfRowsResult.Failure("$label 接口返回空响应，可能登录已失效，请重新登录后重试。")
-        val root = runCatching { json.parseToJsonElement(raw) }.getOrNull()
-            ?: return ZfRowsResult.Failure("$label 数据解析失败（响应不是 JSON，可能登录已失效或教务接口变更）。")
-        if (root !is JsonObject && root !is JsonArray) {
-            return ZfRowsResult.Failure("$label 返回了空数据或格式异常，可能登录已失效，请重新登录后重试。")
-        }
-        val explicit = ZfResponseChecks.hasAnyArray(root) || ZfResponseChecks.totalIsZero(root)
-        if (!explicit) return ZfRowsResult.Failure("$label 响应中未找到数据列表，可能登录已失效或接口变更。")
-        ZfResponseChecks.businessFailure(root, hasRows = false)?.let { return ZfRowsResult.Failure(it) }
-        return ZfRowsResult.Data(root to explicit)
-    }
-
-    /** 提取数据数组里的行对象；用于区分“显式空数组”与“有行但字段完全不认识”。 */
-    private fun collectRowObjects(node: JsonElement): List<JsonObject> = when (node) {
-        is JsonArray -> node.filterIsInstance<JsonObject>()
-        is JsonObject -> node.flatMap { (key, value) ->
-            when {
-                key in setOf("rows", "items", "data", "list", "records", "datas") && value is JsonArray ->
-                    value.filterIsInstance<JsonObject>()
-                value is JsonObject || value is JsonArray -> collectRowObjects(value)
-                else -> emptyList()
-            }
-        }
-        else -> emptyList()
-    }
-
     /** 严格解析选课名单：空体/非 JSON/业务失败/缺行容器/行字段异常 → Failure；显式空数组才是真实空课表。 */
     fun parseEnrolledCoursesChecked(raw: String): ZfRowsResult<List<ZfEnrolledCourse>> {
-        val root = when (val checked = checkedRoot(raw, "选课名单")) {
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "选课结果")) {
             is ZfRowsResult.Failure -> return checked
-            is ZfRowsResult.Data -> checked.value.first
+            is ZfRowsResult.Data -> checked.value
         }
-        val rowObjects = collectRowObjects(root)
-        val rows = JsonTree.pickRows(root) { it.hasAny(*ENROLLED_KEYS) }
-        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
-            return ZfRowsResult.Failure("选课名单数据格式异常（未识别到课程字段），已保留原有数据，请稍后重试。")
+        if (rows.any { !it.hasAny(*ENROLLED_KEYS) }) {
+            return ZfRowsResult.Failure("选课结果包含无法识别的记录")
+        }
+        if (rows.any { it.textOf(*ENROLLED_KEYS).isNullOrBlank() }) {
+            return ZfRowsResult.Failure("选课结果包含缺少课程名称的记录")
         }
         val parsed = rows.mapNotNull { obj ->
             val name = obj.textOf("kcmc", "KCMC")?.trim().orEmpty()
@@ -376,14 +350,15 @@ object ZfAcademicParser {
 
     /** 严格解析评教任务：显式 rows=[] → Data(0)；空体/非 JSON/业务失败/字段异常 → Failure。 */
     fun parseEvalPendingChecked(raw: String): ZfRowsResult<Int> {
-        val root = when (val checked = checkedRoot(raw, "评教任务")) {
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "评教任务")) {
             is ZfRowsResult.Failure -> return checked
-            is ZfRowsResult.Data -> checked.value.first
+            is ZfRowsResult.Data -> checked.value
         }
-        val rowObjects = collectRowObjects(root)
-        val rows = JsonTree.pickRows(root) { it.hasAny(*EVAL_KEYS) }
-        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
-            return ZfRowsResult.Failure("评教任务数据格式异常（未识别到评教字段），暂无法确认待评教数量，请稍后重试。")
+        if (rows.any { !it.hasAny(*EVAL_KEYS) }) {
+            return ZfRowsResult.Failure("评教任务包含无法识别的记录")
+        }
+        if (rows.any { it.textOf("tjzt", "pjzt", "zt").isNullOrBlank() }) {
+            return ZfRowsResult.Failure("评教任务包含缺少状态的记录")
         }
         val count = rows.count { row ->
             val st = row.textOf("tjzt", "pjzt", "zt").orEmpty()
@@ -401,14 +376,12 @@ object ZfAcademicParser {
 
     /** 严格解析学业预警：显式空 rows → Data(empty)；行字段异常/业务失败 → Failure。 */
     fun parseAcademicWarningsChecked(raw: String): ZfRowsResult<List<String>> {
-        val root = when (val checked = checkedRoot(raw, "学业预警")) {
+        val rows = when (val checked = ZfResponseChecks.completeObjectRows(raw, "学业预警")) {
             is ZfRowsResult.Failure -> return checked
-            is ZfRowsResult.Data -> checked.value.first
+            is ZfRowsResult.Data -> checked.value
         }
-        val rowObjects = collectRowObjects(root)
-        val rows = JsonTree.pickRows(root) { it.hasAny(*WARNING_KEYS) }
-        if (rowObjects.isNotEmpty() && rows.isEmpty()) {
-            return ZfRowsResult.Failure("学业预警数据格式异常（未识别到预警字段），暂无法确认预警状态，请稍后重试。")
+        if (rows.any { !it.hasAny(*WARNING_KEYS) }) {
+            return ZfRowsResult.Failure("学业预警包含无法识别的记录")
         }
         val parsed = rows.mapNotNull { row ->
             listOf(
@@ -417,20 +390,15 @@ object ZfAcademicParser {
                 row.textOf("xnmc", "xnm"),
             ).filterNotNull().filter { it.isNotBlank() }.joinToString(" · ").takeIf { it.isNotBlank() }
         }
-        if (rows.isNotEmpty() && parsed.isEmpty()) {
+        if (rows.size != parsed.size || rows.any { it.textOf("yjlxmc", "yjmc", "yjyy", "yjnr", "bz").isNullOrBlank() }) {
             return ZfRowsResult.Failure("学业预警数据格式异常（预警内容为空），暂无法确认预警状态，请稍后重试。")
         }
         return ZfRowsResult.Data(parsed, explicitRows = true)
     }
 
-    /**
-     * 解析 `N105505` 学业预警 JSON。接口在“无预警”时真实返回空体或字面量 null，这是合法空集合；
-     * 其它空响应/非 JSON/业务失败/字段异常则抛出 AppError.Parse，由上层保留旧缓存并显示错误。
-     */
+    /** 缺少明确列表或零总数时，保留旧快照并呈现未确认状态。 */
     fun parseAcademicWarnings(raw: String): List<String> {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank() || trimmed == "null") return emptyList()
-        return when (val result = parseAcademicWarningsChecked(trimmed)) {
+        return when (val result = parseAcademicWarningsChecked(raw)) {
             is ZfRowsResult.Data -> result.value
             is ZfRowsResult.Failure -> throw com.japt.pocket.v2.core.error.AppError.Parse(result.message)
         }

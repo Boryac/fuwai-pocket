@@ -2,6 +2,11 @@ package com.japt.pocket.v2.widgets
 
 import android.content.Context
 import com.japt.pocket.v2.core.time.CampusTime
+import com.japt.pocket.v2.data.auth.AuthSessionController
+import com.japt.pocket.v2.data.db.EncryptedCacheStore
+import com.japt.pocket.v2.data.zf.zfAccountOwner
+import com.japt.pocket.v2.domain.schedule.Course
+import kotlinx.coroutines.flow.first
 import com.japt.pocket.v2.data.schedule.ScheduleRepository
 import com.japt.pocket.v2.data.widget.ScheduleSnapshotBuilder
 import com.japt.pocket.v2.data.widget.ScheduleWidgetSnapshot
@@ -28,6 +33,8 @@ class ScheduleWidgetSync @Inject constructor(
     private val scheduleRepository: ScheduleRepository,
     private val snapshotStore: WidgetSnapshotStore,
     private val reminderScheduler: ClassReminderScheduler,
+    private val authSession: AuthSessionController,
+    private val cacheStore: EncryptedCacheStore,
 ) {
     fun start(scope: CoroutineScope) {
         scope.launch {
@@ -35,16 +42,25 @@ class ScheduleWidgetSync @Inject constructor(
                 scheduleRepository.activeSemester,
                 scheduleRepository.activeCourses,
                 scheduleRepository.timeTables,
-            ) { semester, courses, tables -> Triple(semester, courses, tables) }
-                .collect { (semester, courses, tables) ->
+                authSession.accountInfo,
+            ) { _, _, _, _ -> Unit }
+                .collect {
                     val generation = snapshotStore.currentGeneration()
+                    // Emissions may be queued before a logout; use them only as invalidation signals.
+                    val semester = scheduleRepository.activeSemester.first()
+                    val courses = semester?.let { scheduleRepository.observeCourses(it.id).first() }.orEmpty()
+                    val tables = scheduleRepository.timeTables.first()
+                    val currentOwner = authSession.verifiedZfWidgetAccountInfo()?.let(::zfAccountOwner)
+                    val trustedOwner = cacheStore.zfScheduleOwner()
+                    val allowImported = currentOwner != null && currentOwner == trustedOwner
+                    val visibleCourses = courses.filter { it.source != Course.SOURCE_ZF || allowImported }
                     val snapshot = withContext(Dispatchers.Default) {
-                        if (semester == null) {
+                        if (semester == null || (!allowImported && visibleCourses.isEmpty())) {
                             ScheduleWidgetSnapshot(updatedAtMs = System.currentTimeMillis())
                         } else {
                             ScheduleSnapshotBuilder.build(
                                 semester = semester,
-                                courses = courses,
+                                courses = visibleCourses,
                                 timeTables = tables,
                                 now = ZonedDateTime.now(CampusTime.ZONE),
                                 horizonDays = HORIZON_DAYS,

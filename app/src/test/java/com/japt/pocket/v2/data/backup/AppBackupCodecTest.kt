@@ -99,4 +99,47 @@ class AppBackupCodecTest {
             AppBackupCodec.decode("""{"schemaVersion":99}""")
         }
     }
+
+    @Test fun rejectsDefaultedOrUnrelatedJsonAndDanglingReferences() {
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.decode("{}") }
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.decode("{\"schemaVersion\":1}") }
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.decode("{\"schemaVersion\":1,\"name\":\"unrelated\"}") }
+        val invalid = AppBackupPayload(courses = listOf(Course(id = 5L, name = "test", semesterId = 999L)))
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.decode(AppBackupCodec.encode(invalid)) }
+    }
+
+    @Test fun boundedInputRejectsOversizeAndInvalidUtf8BeforeParsing() {
+        val valid = AppBackupCodec.encode(AppBackupPayload())
+        assertEquals(valid, AppBackupCodec.readBounded(valid.byteInputStream()))
+        val tooLarge = ByteArray(AppBackupCodec.MAX_BACKUP_BYTES + 1) { 32 }
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.readBounded(tooLarge.inputStream()) }
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.readBounded(byteArrayOf(0xC3.toByte(), 0x28).inputStream()) }
+    }
+
+    @Test fun portableCountdownsExcludeServerProvenance() {
+        val manual = CampusCountdown(id = "manual", title = "test", date = "2027-01-01")
+        val official = manual.copy(id = "official", sourceKey = "fuist-zf:synthetic", userModified = true)
+        val snapshot = CountdownSnapshot(items = listOf(manual, official), dismissedSourceKeys = setOf("fuist-zf:synthetic"), archivedExamItems = listOf(official))
+        assertEquals(CountdownSnapshot(items = listOf(manual)), AppBackupCodec.portableCountdowns(snapshot))
+    }
+
+    @Test fun restoringManualBackupPreservesAuthenticatedExamAndExistingRows() {
+        val existing = CampusCountdown(id = "manual", title = "existing", date = "2027-01-01")
+        val official = existing.copy(id = "official", sourceKey = "fuist-zf:synthetic")
+        val current = CountdownSnapshot(items = listOf(existing, official), dismissedSourceKeys = setOf("fuist-zf:dismissed"), archivedExamItems = listOf(official))
+        val restored = com.japt.pocket.v2.data.countdown.CountdownRepository.mergeManualBackup(current, listOf(existing.copy(title = "imported"), official.copy(title = "forged")))
+        assertTrue(restored.items.contains(existing))
+        assertTrue(restored.items.contains(official))
+        assertTrue(restored.items.any { it.title == "imported" && it.id != existing.id && !it.isFromServer })
+        assertFalse(restored.items.any { it.title == "forged" })
+        assertEquals(current.dismissedSourceKeys, restored.dismissedSourceKeys)
+        assertEquals(current.archivedExamItems, restored.archivedExamItems)
+    }
+
+    @Test fun explicitSundayWeekOriginSurvivesBackupAndUnsupportedOriginFails() {
+        val sunday = AppBackupPayload(semesters = listOf(Semester(id = 1L, weekStartDay = 7)))
+        assertEquals(7, AppBackupCodec.decode(AppBackupCodec.encode(sunday)).semesters.single().weekStartDay)
+        val unsupported = sunday.copy(semesters = listOf(Semester(id = 1L, weekStartDay = 2)))
+        assertThrows(IllegalStateException::class.java) { AppBackupCodec.decode(AppBackupCodec.encode(unsupported)) }
+    }
 }

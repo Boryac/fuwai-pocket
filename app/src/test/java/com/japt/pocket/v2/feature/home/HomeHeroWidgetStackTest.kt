@@ -1,6 +1,7 @@
 package com.japt.pocket.v2.feature.home
 
 import androidx.compose.ui.graphics.Color
+import com.japt.pocket.v2.domain.auth.AuthKind
 import com.japt.pocket.v2.domain.schedule.Course
 import com.japt.pocket.v2.domain.schedule.CourseSession
 import java.time.LocalDate
@@ -32,6 +33,15 @@ class HomeHeroWidgetStackTest {
         start = start,
         end = end,
     )
+
+    @Test
+    fun accountHeroOnlyAppearsForResolvedSignedOutState() {
+        assertTrue(!showHomeAccountHero(HomeUiState(authReady = false)))
+        assertTrue(showHomeAccountHero(HomeUiState(authReady = true)))
+        assertTrue(!showHomeAccountHero(HomeUiState(authReady = true, connectedKinds = setOf(AuthKind.CAS))))
+        assertTrue(!showHomeAccountHero(HomeUiState(authReady = true, connectedKinds = setOf(AuthKind.ZF), requiresCasLogin = true)))
+        assertTrue(!showHomeAccountHero(HomeUiState(authReady = true, connectedKinds = setOf(AuthKind.CAS, AuthKind.ZF))))
+    }
 
     @Test
     fun widgetStackKeepsStatusPageAndAddsNextClassOnlyWhenPresent() {
